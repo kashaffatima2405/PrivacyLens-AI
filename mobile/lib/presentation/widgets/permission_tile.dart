@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/theme/app_theme.dart';
-import '../../../data/models/app_permission.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/permission_explainer.dart';
+import '../../data/models/app_permission.dart';
 
-/// One permission row. Granted dangerous permissions are highlighted;
-/// denied permissions are shown in muted text, not hidden.
+/// One permission row, in plain language.
+/// Shows what the permission allows and whether it is turned on,
+/// in words a non-technical user can understand. The raw Android
+/// name is NOT shown here — it lives in Advanced Details.
 class PermissionTile extends StatelessWidget {
   const PermissionTile({super.key, required this.permission});
 
@@ -12,13 +15,13 @@ class PermissionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isRisky = permission.isDangerous && permission.granted;
+    final isSensitiveGranted = permission.isDangerous && permission.granted;
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
       child: ListTile(
         leading: CircleAvatar(
           backgroundColor:
-              isRisky
+              isSensitiveGranted
                   ? AppTheme.danger.withValues(alpha: 0.18)
                   : permission.granted
                   ? AppTheme.tealPrimary.withValues(alpha: 0.18)
@@ -26,7 +29,7 @@ class PermissionTile extends StatelessWidget {
           child: Icon(
             permission.granted ? Icons.check : Icons.close,
             color:
-                isRisky
+                isSensitiveGranted
                     ? AppTheme.danger
                     : permission.granted
                     ? AppTheme.tealBright
@@ -35,55 +38,45 @@ class PermissionTile extends StatelessWidget {
           ),
         ),
         title: Text(
-          permission.shortName,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          _friendlyName(permission),
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
         ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              permission.name,
-              style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+        subtitle: Text(
+          explainPermission(permission),
+          style: const TextStyle(color: AppTheme.textMuted, fontSize: 13),
+        ),
+        trailing: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color:
+                (permission.granted
+                        ? AppTheme.success
+                        : AppTheme.textMuted)
+                    .withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Text(
+            permission.granted ? 'Allowed' : 'Not allowed',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color:
+                  permission.granted ? AppTheme.success : AppTheme.textMuted,
             ),
-            if (permission.description != null &&
-                permission.description!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  permission.description!,
-                  style: const TextStyle(
-                    color: AppTheme.textMuted,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-          ],
+          ),
         ),
-        trailing: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            _chip(
-              permission.granted ? 'Granted' : 'Not granted',
-              permission.granted ? AppTheme.success : AppTheme.textMuted,
-            ),
-            const SizedBox(height: 4),
-            _chip(permission.protectionLevel, AppTheme.tealBright),
-          ],
-        ),
-        isThreeLine: true,
+        isThreeLine: false,
       ),
     );
   }
 
-  Widget _chip(String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(label, style: TextStyle(fontSize: 11, color: color)),
-    );
+  /// Turns e.g. ACCESS_FINE_LOCATION into "Access fine location".
+  /// The raw name stays available in Advanced Details.
+  static String _friendlyName(AppPermission permission) {
+    final label = permission.label;
+    if (label != null && label.trim().isNotEmpty) return label.trim();
+    final short = permission.shortName.toLowerCase().replaceAll('_', ' ');
+    if (short.isEmpty) return permission.shortName;
+    return short[0].toUpperCase() + short.substring(1);
   }
 }

@@ -79,6 +79,20 @@ void main() {
     expect(info['model'], 'SM-A065F');
   });
 
+  test('getAppIcon returns null when the native side has no icon', () async {
+    mockApps();
+    expect(await service.getAppIcon('com.example.maps'), isNull);
+  });
+
+  test('openAppSettings returns the native result', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (MethodCall call) async {
+          if (call.method == 'openAppSettings') return true;
+          return null;
+        });
+    expect(await service.openAppSettings('com.example.maps'), isTrue);
+  });
+
   test('a PlatformException becomes a typed AppScannerException', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (MethodCall call) async {

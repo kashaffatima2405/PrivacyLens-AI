@@ -17,11 +17,18 @@ class AppScannerService {
 
   /// Returns every app visible to PrivacyLens under Android
   /// package-visibility rules, sorted by name on the Kotlin side.
+  /// By default icons are NOT included ([includeIcons] false):
+  /// loading 422 icons in one call was the main cause of the
+  /// skipped frames on the real device (Part B). Icons are loaded
+  /// lazily, one visible row at a time, via [getAppIcon].
   /// Throws [AppScannerException] on any native failure.
-  Future<List<InstalledApp>> getInstalledApps() async {
+  Future<List<InstalledApp>> getInstalledApps({
+    bool includeIcons = false,
+  }) async {
     try {
       final result = await _channel.invokeMethod<List<dynamic>>(
         AppConstants.methodGetInstalledApps,
+        <String, dynamic>{AppConstants.argIncludeIcons: includeIcons},
       );
       if (result == null) return <InstalledApp>[];
       return result
@@ -69,6 +76,46 @@ class AppScannerService {
       throw AppScannerException(
         e.code,
         e.message ?? 'Could not read permissions for this app.',
+      );
+    } on MissingPluginException {
+      throw const AppScannerException(
+        'CHANNEL_ERROR',
+        'Native app scanner is not available on this device or build.',
+      );
+    }
+  }
+
+  /// Loads one app's icon on demand (Base64 PNG, or null).
+  /// Called lazily by [AppIconCache] for visible rows only.
+  Future<String?> getAppIcon(String packageName) async {
+    try {
+      final result = await _channel.invokeMethod<String>(
+        AppConstants.methodGetAppIcon,
+        <String, dynamic>{AppConstants.argPackageName: packageName},
+      );
+      if (result == null || result.isEmpty) return null;
+      return result;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Opens Android Settings for one app so the user can review or
+  /// revoke its permissions themselves. PrivacyLens never changes
+  /// another app's permissions — this only opens the system screen.
+  Future<bool> openAppSettings(String packageName) async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        AppConstants.methodOpenAppSettings,
+        <String, dynamic>{AppConstants.argPackageName: packageName},
+      );
+      return result ?? false;
+    } on PlatformException catch (e) {
+      throw AppScannerException(
+        e.code,
+        e.message ?? 'Could not open app settings.',
       );
     } on MissingPluginException {
       throw const AppScannerException(

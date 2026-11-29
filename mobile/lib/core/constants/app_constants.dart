@@ -9,8 +9,23 @@ class AppConstants {
   static const String methodGetInstalledApps = 'getInstalledApps';
   static const String methodGetAppPermissions = 'getAppPermissions';
   static const String methodGetDeviceInfo = 'getDeviceInfo';
+  static const String methodGetAppIcon = 'getAppIcon';
+  static const String methodOpenAppSettings = 'openAppSettings';
+  static const String methodGetPendingScanPackage = 'getPendingScanPackage';
+
+  // Monitoring (Phase 2).
+  static const String methodIsMonitoringEnabled = 'isMonitoringEnabled';
+  static const String methodSetMonitoringEnabled = 'setMonitoringEnabled';
+  static const String methodGetMonitoringStatus = 'getMonitoringStatus';
+  static const String methodRequestNotificationPermission =
+      'requestNotificationPermission';
+  static const String methodCheckNewAppsNow = 'checkNewAppsNow';
+  static const String methodResetMonitoringBaseline =
+      'resetMonitoringBaseline';
 
   static const String argPackageName = 'packageName';
+  static const String argIncludeIcons = 'includeIcons';
+  static const String argEnabled = 'enabled';
 
   /// Minimum Android SDK supported by this build (Android 8.0).
   static const int minSupportedSdk = 26;
@@ -21,5 +36,18 @@ class AppConstants {
   static const String visibilityNotice =
       'Android 11+ limits which installed apps an app can see. '
       'PrivacyLens lists apps visible to it under Android package-visibility '
-      'rules. Some apps may not appear. See docs/LIMITATIONS.md for details.';
+      'rules. Some apps may not appear. See Settings > About & limits for details.';
+
+  static const String monitoringLimitations =
+      'New-app alerts work best when PrivacyLens has not been force-stopped. '
+      'If you force-stop PrivacyLens, Android will not deliver install events '
+      'or run its periodic check until you open the app again. Alerts are also '
+      'checked about every 15 minutes in the background, not instantly, because '
+      'Android limits how often background work can run.';
+
+  static const String noMaliciousClaim =
+      'Asking for a sensitive permission does not mean an app is unsafe or '
+      'malicious. Many useful apps need the camera, location, or contacts to '
+      'work. PrivacyLens shows you what an app can access — it does not '
+      'call an app safe or unsafe.';
 }

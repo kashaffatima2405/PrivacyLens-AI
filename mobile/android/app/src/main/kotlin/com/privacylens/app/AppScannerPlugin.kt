@@ -1,6 +1,9 @@
 package com.privacylens.app
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -9,37 +12,58 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Base64
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
 import java.io.ByteArrayOutputStream
 
 /**
- * Native bridge for Phase 1.
+ * Native bridge for Phase 1 + Phase 2.
  *
  * All data comes from Android PackageManager. Nothing is hardcoded,
  * no app list is invented, and no permission state is guessed.
  *
- * Work runs on a background thread so loading ~100+ app icons does
- * not block the UI thread; results are posted back on the main thread
- * by MethodChannel.
+ * Performance (Part B) — the Phase 1 cause of skipped frames:
+ * getInstalledApps() used to encode a 96 px PNG for all 422 apps
+ * in one channel call (~5 MB at once). Now:
+ *  - getInstalledApps(includeIcons=false by default) returns
+ *    metadata only — no icon decoding on the main path.
+ *  - getAppIcon(packageName) loads ONE icon, on a background
+ *    thread, only when its row becomes visible. Dart caches it.
+ *  - All PackageManager work runs on a background thread; results
+ *    are posted to the main thread. Nothing here suppresses logs.
  *
  * Package visibility (Android 11+, API 30+):
  * getInstalledApplications() returns only apps visible to this app.
- * With QUERY_ALL_PACKAGES (declared in AndroidManifest.xml, sideload
- * demo only — Play Store requires a Permissions Declaration Form)
- * the full list is visible. Without it, the <queries> launcher
- * intent in the manifest still makes launcher apps visible.
+ * With QUERY_ALL_PACKAGES the full list is visible. Without it,
+ * the <queries> launcher intent still makes launcher apps visible.
  * See docs/LIMITATIONS.md. The Flutter UI discloses this.
  */
-class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+class AppScannerPlugin :
+    FlutterPlugin,
+    MethodChannel.MethodCallHandler,
+    ActivityAware,
+    PluginRegistry.RequestPermissionsResultListener {
 
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var activity: Activity? = null
+    private var pendingPermissionResult: MethodChannel.Result? = null
+
+    companion object {
+        private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1001
+    }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -51,9 +75,43 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         channel.setMethodCallHandler(null)
     }
 
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activity = binding.activity
+        binding.addRequestPermissionsResultListener(this)
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        activity = null
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        activity = binding.activity
+        binding.addRequestPermissionsResultListener(this)
+    }
+
+    override fun onDetachedFromActivity() {
+        activity = null
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean {
+        if (requestCode != NOTIFICATION_PERMISSION_REQUEST_CODE) return false
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        pendingPermissionResult?.success(granted)
+        pendingPermissionResult = null
+        return true
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "getInstalledApps" -> runInBackground(result) { getInstalledApps() }
+            "getInstalledApps" -> {
+                val includeIcons = call.argument<Boolean>("includeIcons") ?: false
+                runInBackground(result) { getInstalledApps(includeIcons) }
+            }
             "getAppPermissions" -> {
                 val packageName = call.argument<String>("packageName")
                 if (packageName.isNullOrBlank()) {
@@ -63,7 +121,106 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 }
             }
             "getDeviceInfo" -> runInBackground(result) { getDeviceInfo() }
+            "getAppIcon" -> {
+                val packageName = call.argument<String>("packageName")
+                if (packageName.isNullOrBlank()) {
+                    result.error("INVALID_ARGUMENT", "packageName is required.", null)
+                } else {
+                    runInBackground(result) { getAppIcon(packageName) }
+                }
+            }
+            "openAppSettings" -> {
+                val packageName = call.argument<String>("packageName")
+                if (packageName.isNullOrBlank()) {
+                    result.error("INVALID_ARGUMENT", "packageName is required.", null)
+                } else {
+                    result.success(openAppSettings(packageName))
+                }
+            }
+            "getPendingScanPackage" -> {
+                result.success(MainActivity.takePendingScanPackage())
+            }
+            "isMonitoringEnabled" -> {
+                result.success(MonitoringManager.isEnabled(context))
+            }
+            "setMonitoringEnabled" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                runInBackground(result) {
+                    MonitoringManager.setEnabled(context, enabled)
+                }
+            }
+            "getMonitoringStatus" -> {
+                runInBackground(result) { MonitoringManager.getStatus(context) }
+            }
+            "requestNotificationPermission" -> {
+                requestNotificationPermission(result)
+            }
+            "checkNewAppsNow" -> {
+                runInBackground(result) {
+                    if (!MonitoringManager.isEnabled(context)) {
+                        emptyList<Map<String, Any?>>()
+                    } else {
+                        MonitoringManager.detectNewApps(context, notify = true)
+                            .map { appToMap(it) }
+                    }
+                }
+            }
+            "resetMonitoringBaseline" -> {
+                runInBackground(result) {
+                    MonitoringManager.takeBaselineSnapshot(context)
+                    true
+                }
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            result.success(true)
+            return
+        }
+        val act = activity
+        if (act == null) {
+            result.error(
+                "NO_ACTIVITY",
+                "Open PrivacyLens and try again — Android needs a visible screen to ask for notification permission.",
+                null,
+            )
+            return
+        }
+        // Only one permission request may be in flight at a time.
+        if (pendingPermissionResult != null) {
+            result.error("IN_PROGRESS", "A permission request is already open.", null)
+            return
+        }
+        pendingPermissionResult = result
+        ActivityCompat.requestPermissions(
+            act,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST_CODE,
+        )
+    }
+
+    /** Opens Android Settings for one app. Never changes permissions. */
+    private fun openAppSettings(packageName: String): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -94,7 +251,17 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }.start()
     }
 
-    private fun getInstalledApps(): List<Map<String, Any?>> {
+    private fun appToMap(app: MonitoringManager.SnapshotApp): Map<String, Any?> {
+        return mapOf<String, Any?>(
+            "packageName" to app.packageName,
+            "appName" to app.appName,
+            "isSystemApp" to app.isSystemApp,
+            "versionName" to app.versionName,
+            "iconBase64" to null,
+        )
+    }
+
+    private fun getInstalledApps(includeIcons: Boolean): List<Map<String, Any?>> {
         val pm = context.packageManager
         val apps: List<ApplicationInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
@@ -103,6 +270,12 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             pm.getInstalledApplications(0)
         }
 
+        // The version lookup stays here (one getPackageInfo per app)
+        // because the list must keep showing real version data.
+        // It runs on a background thread, so it does not block the UI;
+        // the skipped frames in Phase 1 came from encoding 422 icons
+        // into one channel message, not from this lookup. Icons are
+        // now lazy (see getAppIcon), which is the actual fix.
         return apps
             .map { info ->
                 val label = pm.getApplicationLabel(info)?.toString() ?: info.packageName
@@ -112,7 +285,11 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     "appName" to label,
                     "isSystemApp" to ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0),
                     "versionName" to version,
-                    "iconBase64" to runCatching { iconBase64(pm, info) }.getOrNull(),
+                    "iconBase64" to if (includeIcons) {
+                        runCatching { iconBase64(pm, info) }.getOrNull()
+                    } else {
+                        null
+                    },
                 )
             }
             .sortedBy { (it["appName"] as? String)?.lowercase() ?: "" }
@@ -127,6 +304,24 @@ class AppScannerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             pm.getPackageInfo(packageName, 0)
         }
         return info.versionName
+    }
+
+    private fun getAppIcon(packageName: String): String? {
+        val pm = context.packageManager
+        val info: ApplicationInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(
+                    packageName,
+                    PackageManager.ApplicationInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+            return null
+        }
+        return runCatching { iconBase64(pm, info) }.getOrNull()
     }
 
     private fun getAppPermissions(packageName: String): Map<String, Any?> {

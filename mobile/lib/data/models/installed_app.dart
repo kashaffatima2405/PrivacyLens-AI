@@ -32,6 +32,15 @@ class InstalledApp {
 
   bool get hasIcon => iconBase64 != null && iconBase64!.isNotEmpty;
 
+  /// Returns a copy with a lazily loaded icon attached.
+  InstalledApp withIcon(String? icon) => InstalledApp(
+    packageName: packageName,
+    appName: appName,
+    isSystemApp: isSystemApp,
+    versionName: versionName,
+    iconBase64: icon ?? iconBase64,
+  );
+
   /// First letter used for the fallback tile when there is no icon.
   String get fallbackLetter {
     if (appName.isEmpty) return '?';

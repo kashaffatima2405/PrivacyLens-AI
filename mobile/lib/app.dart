@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 
 import 'core/theme/app_theme.dart';
-import 'presentation/screens/home_screen.dart';
+import 'data/repositories/app_repository.dart';
+import 'presentation/app_shell.dart';
 
-/// Root widget. Phase 1 has a single flow:
-/// Home (installed apps) -> consent -> permission detail.
-/// No routing package is used in Phase 1.
+/// Root widget. Phase 2 adds bottom navigation (Home / Apps /
+/// Settings) via [AppShell]. The repository is created once here
+/// and shared by all tabs, so the app list is loaded once and
+/// cached — tabs do not re-query PackageManager on every switch.
 class PrivacyLensApp extends StatelessWidget {
-  const PrivacyLensApp({super.key});
+  const PrivacyLensApp({super.key, AppRepository? repository})
+    : _repository = repository;
+
+  final AppRepository? _repository;
 
   @override
   Widget build(BuildContext context) {
@@ -15,7 +20,7 @@ class PrivacyLensApp extends StatelessWidget {
       title: 'PrivacyLens AI',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: const HomeScreen(),
+      home: AppShell(repository: _repository ?? AppRepository()),
     );
   }
 }

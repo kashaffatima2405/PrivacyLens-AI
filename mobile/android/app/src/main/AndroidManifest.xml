@@ -1,12 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-    <!-- Internet access for debugging and backend communication -->
-    <uses-permission android:name="android.permission.INTERNET" />
-
-    <!-- Installed application visibility -->
+    <!--
+      QUERY_ALL_PACKAGES: needed on Android 11+ to list ALL installed apps.
+      Sideload / university demo only.
+      Google Play requires a Permissions Declaration Form for this
+      permission and review takes days — it is NOT the 24h deployment
+      path. See docs/LIMITATIONS.md.
+      If this permission is removed, the <queries> block below still
+      makes launcher apps visible, but the list will be partial.
+    -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Added locally by Muhammad to fix Dart VM debugging (debug builds
+         need network access to the Dart VM service). Preserved here. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Phase 2: needed to show new-app alerts on Android 13+.
+         Requested at runtime from Settings; never assumed granted. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Fallback visibility for launcher applications -->
+    <!-- Fallback visibility: launcher apps, even without QUERY_ALL_PACKAGES. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -18,7 +28,6 @@
         android:label="PrivacyLens AI"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -27,22 +36,41 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
-
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. -->
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
-
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
         </activity>
 
+        <!-- Phase 2: install / update / remove events + notification actions.
+             Exported so the Android system can deliver package broadcasts
+             to it. The receiver only acts on the package name in the
+             intent data and on PrivacyLens' own notification actions. -->
+      <receiver
+    android:name=".NewAppReceiver"
+    android:exported="false">
+
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
+                <data android:scheme="package" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.privacylens.NOT_NOW" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Don't delete the meta-data below. This is used by the Flutter tool to generate
+             GeneratedPluginRegistrant.java -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-
     </application>
-
 </manifest>

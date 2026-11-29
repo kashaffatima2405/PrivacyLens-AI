@@ -1,15 +1,35 @@
-# PrivacyLens AI — Phase 1
+# PrivacyLens AI — Phase 2
 
-Proactive Android privacy guardian agent. **Phase 1 only.**
+> **Phase 2, 2026-11-28.** Phase 1 was verified by Muhammad on his Samsung SM-A065F (Android 16, API 36): `flutter analyze` zero errors / zero warnings / one info lint, `flutter test` 17 tests passed, APK built and installed, 422 apps detected, consent and permission inspection working. This ZIP keeps all of that working and adds the Phase 2 work below. No Gemini, no live screen capture.
+>
+> **Your local corrections are preserved:** Java 21 (not Java 25) to run Gradle, NDK 28.2.13676358 pinned in `app/build.gradle.kts`, Android SDK `E:\Sdk`, Flutter `C:\flutter`, and `android.permission.INTERNET` in `AndroidManifest.xml` for Dart VM debugging.
 
-Phase 1 does exactly this, and nothing else:
-- Lists real installed apps on the device (name, icon, package name) via Android `PackageManager`.
-- Search by app name or package name.
-- Asks explicit consent before any scan — **Scan Now / Cancel**. Cancel scans nothing.
-- After consent, inspects that app's real requested and granted permissions and displays them, with dangerous-granted permissions highlighted.
-- Minimal FastAPI backend with a health-check endpoint only.
+## What Phase 2 adds
 
-**Not in Phase 1:** Gemini integration, policy / Terms discovery, risk reports, live screen capture / OCR, scan history, authentication, database. Do not expect those buttons or screens — they do not exist yet. Phase 2 needs your approval after you verify Phase 1 on your phone.
+**Part A — UI for ordinary users**
+- Bottom navigation: Home (dashboard) / Apps / Settings.
+- Home shows real counts: all apps, your apps, system apps — plus new-app alert status.
+- Apps tab shows **your apps by default**, with filters for System apps and All apps, search, refresh, loading and empty states.
+- Permission screen uses plain words: Total permissions, Permissions granted, Permissions not granted, Sensitive permissions. Permissions are grouped (Camera, Microphone, Location, Contacts, Photos & files, Notifications, Phone, Messages, Calendar, Body sensors, Internet, Other) based strictly on the real permission name, with a plain explanation of what each one allows and whether it is allowed.
+- Raw Android permission names live in an expandable **Advanced details** section.
+- The screen explains that sensitive permissions can be granted or not granted (the numbers overlap) and that asking for a sensitive permission does **not** mean an app is unsafe or malicious.
+- **Open this app in Android settings** button opens the app's system settings so you can review or revoke permissions yourself. PrivacyLens never changes another app's permissions.
+
+**Part B — Performance (the skipped frames)**
+- The list no longer loads 422 icons in one call. Icons load lazily, one visible row at a time, and are cached (max 200, oldest evicted first). Refresh clears the cache.
+- App metadata is cached in memory; tabs do not re-query PackageManager when you switch between them. Refresh is explicit.
+- List uses lazy `ListView.builder` with no keep-alive for off-screen rows.
+- All PackageManager work stays on a background thread in Kotlin. **No logs are suppressed** — if frames are still skipped, the logs will still show it. See `docs/PERFORMANCE.md` for what was done and what still needs real-device profiling (Android Studio Profiler / `flutter run --profile`).
+
+**Part C — Proactive new-app monitoring (off by default)**
+- Disabled by default. Turning it on shows an onboarding screen first, explaining what it detects and that everything stays on your phone.
+- Detection uses three layers: (1) Android install broadcasts (`PACKAGE_ADDED` / `REPLACED` / `REMOVED`), (2) a persistent local snapshot compared on every app resume / manual check, (3) WorkManager periodic check every 15 minutes (Android's minimum).
+- When a new app is found, a real notification shows its name with **Check this app** and **Not now**. Check this app opens PrivacyLens and shows the normal consent dialog for that app. Not now dismisses it and scans nothing.
+- Updates are not reported as new installs. A package already notified about is never notified again. Enabling monitoring takes a baseline snapshot first, so the 422 apps already on your phone are never reported as new.
+- Settings can turn monitoring off (stops the periodic work and cancels notifications), allow notifications (Android 13+ permission), check for new apps now, and mark all current apps as already seen.
+- No permission inspection and no data transmission happen before you approve a scan. App metadata stays on the device.
+
+**Not in Phase 2:** Gemini integration, policy / Terms discovery, risk reports, live screen capture / OCR. Do not expect those buttons or screens — they do not exist yet.
 
 ## Project structure
 
@@ -22,46 +42,72 @@ privacylens/
       core/
         constants/app_constants.dart   # MethodChannel contract
         errors/app_exception.dart
-        theme/app_theme.dart           # dark navy / teal
-        utils/app_filter.dart          # pure search logic
+        theme/app_theme.dart           # dark navy / teal, accessible
+        utils/
+          app_filter.dart              # pure search logic
+          permission_categorizer.dart  # permission -> plain group
+          permission_explainer.dart    # plain explanation per permission
+          installation_detector.dart   # pure new-install detection
       data/
-        models/                        # InstalledApp, AppPermission, PermissionResult
-        services/app_scanner_service.dart  # MethodChannel wrapper
-        repositories/app_repository.dart
+        models/                        # InstalledApp, AppPermission, PermissionResult, MonitoringStatus
+        services/
+          app_scanner_service.dart     # MethodChannel wrapper
+          app_icon_cache.dart          # lazy icon cache (Part B)
+          monitoring_service.dart      # monitoring channel wrapper
+        repositories/app_repository.dart  # list cache + monitoring
       presentation/
-        screens/home_screen.dart
-        screens/permission_detail_screen.dart
-        widgets/                       # app tile, consent dialog, permission tile, states
+        app_shell.dart                 # Home / Apps / Settings, loads apps once
+        load_state.dart
+        screens/
+          home_screen.dart             # dashboard
+          apps_screen.dart             # Your / System / All filters
+          settings_screen.dart         # monitoring, notifications, limits
+          permission_detail_screen.dart # categories, Advanced details, Open settings
+        widgets/                       # app tile (lazy icon), consent, permission tile, onboarding
     android/
-      app/src/main/AndroidManifest.xml
+      app/src/main/AndroidManifest.xml # INTERNET + POST_NOTIFICATIONS + NewAppReceiver
       app/src/main/kotlin/com/privacylens/app/
-        MainActivity.kt
-        AppScannerPlugin.kt            # PackageManager bridge
-      settings.gradle.kts / app/build.gradle.kts
-    test/                  # models, filter, channel-mock, widget smoke test
-    pubspec.yaml           # NO third-party Dart dependencies in Phase 1
-  backend/                 # FastAPI, Python 3.12
+        MainActivity.kt                # stores notification Scan Now package
+        AppScannerPlugin.kt            # PackageManager bridge + monitoring methods
+        MonitoringManager.kt           # local snapshot, WorkManager scheduling
+        NotificationHelper.kt          # new-app notification + actions
+        NewAppReceiver.kt              # install broadcasts + Not now action
+        NewAppCheckWorker.kt           # WorkManager periodic check
+      settings.gradle.kts / app/build.gradle.kts  # AGP 8.13.2, Kotlin 2.2.20, NDK 28.2.13676358, WorkManager 2.10.0
+    test/                  # 9 test files (see docs/TEST_RESULTS.md)
+    pubspec.yaml           # NO third-party Dart dependencies
+  backend/                 # FastAPI, Python 3.12 — unchanged in Phase 2
     app/main.py            # GET / and GET /health only
-    app/config.py
-    requirements.txt       # fastapi, uvicorn only — no google-genai yet
-    requirements-dev.txt   # pytest, httpx
     tests/test_health.py
   docs/
     ARCHITECTURE.md
-    PHASE1_TESTING_CHECKLIST.md
     LIMITATIONS.md
+    PERFORMANCE.md         # Part B: what was optimised, what needs profiling
+    MONITORING.md          # Part C: how detection works and its limits
+    PHASE2_TESTING_CHECKLIST.md
     TEST_RESULTS.md        # actual results run here + what was NOT run here
 ```
 
 ## Environment this was built for
 
-- Windows 11, Flutter 3.47.2, Dart 3.13.2, Android Studio, Android SDK `E:\Sdk`, Build Tools 36.0.0, Java 21, Python 3.12.10, Git 2.56.0
+- Windows 11, Flutter 3.47.2, Dart 3.13.2, Android Studio, Android SDK `E:\Sdk`, Build Tools 36.0.0, Java 21, Python 3.12.10, Git 2.56.0, NDK 28.2.13676358
 - Test device: Samsung SM-A065F, Android 16, API 36, ARM64, wireless ADB connected
 - Package: `com.privacylens.app`, channel: `com.privacylens/app_scanner`
 
 ## Install — Windows PowerShell, one command at a time
 
-### 1. Backend
+### 0. Java 21 (preserved fix — do this first)
+
+Gradle must run with **Java 21, not Java 25**. In each PowerShell window before `flutter run`:
+
+```powershell
+$env:JAVA_HOME="C:\Program Files\Java\jdk-21"
+java -version
+```
+
+Adjust the path to your Java 21 install if it is different. `java -version` must show 21. If it shows 25, `flutter run` will fail the way it did in Phase 1.
+
+### 1. Backend (unchanged)
 
 ```powershell
 cd D:\PrivacyLens\privacylens\backend
@@ -69,37 +115,20 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements-dev.txt
-```
-
-Check it works:
-
-```powershell
 python -m pytest tests -v
 ```
 
-Expected: **4 passed**. See `docs/TEST_RESULTS.md` for the exact run done here.
-
-Run the server (keep this window open):
+Expected: **4 passed**. Then, if you want the server running:
 
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-In a second PowerShell window, or a browser:
-
-```powershell
-curl.exe http://127.0.0.1:8000/health
-```
-
-Expected: `{"status":"ok","service":"privacylens-backend","version":"0.1.0-phase1"}`
-
-Stop the server with `Ctrl+C` in its window.
-
 ### 2. Flutter app
 
 Unzip to a short path with no spaces if possible, e.g. `D:\PrivacyLens\privacylens`.
 
-First, create `mobile\android\local.properties` from the example and check your paths:
+Create `mobile\android\local.properties` from the example and check your paths:
 
 ```powershell
 cd D:\PrivacyLens\privacylens\mobile
@@ -110,7 +139,7 @@ notepad android\local.properties
 It must point at your real Flutter SDK and at `E:\Sdk`:
 
 ```
-flutter.sdk=D:\\dev\\flutter
+flutter.sdk=C:\\flutter
 sdk.dir=E:\\Sdk
 ```
 
@@ -125,7 +154,7 @@ flutter test
 adb devices
 ```
 
-`adb devices` must list your Samsung SM-A065F. If wireless ADB drops, reconnect it first — `flutter run` cannot see a disconnected phone.
+`adb devices` must list your Samsung SM-A065F. If wireless ADB drops, reconnect it first.
 
 Run on the phone (debug build, first run):
 
@@ -143,30 +172,35 @@ flutter build apk --debug
 
 The APK is at `mobile\build\app\outputs\flutter-apk\app-debug.apk`.
 
+**First run after updating from Phase 1:** uninstall the Phase 1 app from the phone first, or `flutter run` may keep the old build. Then install fresh.
+
 ## What to verify first on the phone
 
-Full checklist: `docs/PHASE1_TESTING_CHECKLIST.md`. The five must-pass checks are:
+Full checklist: `docs/PHASE2_TESTING_CHECKLIST.md`. The must-pass checks are:
 
-1. Home shows real apps from your phone, with real icons and package names — no fake list.
-2. Search `gmail`, `maps`, `settings` filters the list; clearing search restores it.
-3. Tapping an app shows the consent dialog. **Cancel** goes back and scans nothing.
-4. **Scan Now** opens the permission screen. Compare one app (e.g. a maps app) with Android Settings > Apps > that app > Permissions — granted / not-granted must match.
-5. Backend `/health` returns `ok` from the commands above.
+1. Home shows real counts (422 total on your phone, split into your apps / system apps) and the three tabs work.
+2. Apps tab defaults to your apps; System and All filters change the list; search works.
+3. Tapping an app shows the plain-language consent dialog. **Not now** goes back and scans nothing.
+4. **Check this app** opens the permission screen with groups, plain labels, and Advanced details. Compare one app with Android Settings > Apps > that app > Permissions — granted / not-granted must match.
+5. **Open this app in Android settings** opens the system settings for that app. Changing a permission there, then re-checking in PrivacyLens, must show the new state.
+6. Monitoring stays **off** by default. Turning it on in Settings shows the onboarding first, then no notification for the apps already installed.
+7. Install a new app (any small app from the Play Store), wait for the notification, tap **Check this app** — it must open the consent dialog for that new app. Tap **Not now** on another new app — it must dismiss without scanning.
+8. Backend `/health` still returns `ok`.
 
-If any of those five fails, stop and paste the exact error — do not approve Phase 2 yet.
+If any of those fails, stop and paste the exact error — do not approve the next phase yet.
 
-## Android platform restriction — read this
+## Android platform restrictions — read this
 
-Android 11+ limits which installed apps an app can see. This build declares `QUERY_ALL_PACKAGES` in `AndroidManifest.xml` for the sideload demo, plus a `<queries>` launcher-intent fallback. Without `QUERY_ALL_PACKAGES`, only launcher apps are visible and the list will be partial. Google Play requires a Permissions Declaration Form for `QUERY_ALL_PACKAGES` and review takes days — Play Store is **not** the Phase 1 deployment path. Full details: `docs/LIMITATIONS.md`. The app itself shows this notice on the home screen.
+Android 11+ limits which installed apps an app can see. This build declares `QUERY_ALL_PACKAGES` for the sideload demo, plus a `<queries>` launcher-intent fallback. Google Play requires a Permissions Declaration Form for `QUERY_ALL_PACKAGES` and review takes days — Play Store is **not** the deployment path. New-app alerts are limited too: if PrivacyLens is force-stopped, Android delivers no install events and runs no periodic check until you open the app again, and the periodic check runs about every 15 minutes at most. Full details: `docs/LIMITATIONS.md` and `docs/MONITORING.md`. The app shows these limits in Settings.
 
-## Privacy — Phase 1
+## Privacy — Phase 2
 
-- No scan without explicit consent, per app.
+- No scan without explicit consent, per app. Monitoring alerts never scan by themselves.
 - Only permission names and their granted state are read, on-device, via PackageManager.
-- No files, photos, messages, contacts or location are read. No data leaves the phone in Phase 1 — the Flutter app does not call the backend at all in Phase 1.
-- No API keys anywhere in Phase 1. Gemini (official `google-genai` SDK, backend only) is Phase 2.
-- No auth, no database, no scan history in Phase 1.
+- The installed-app snapshot for monitoring is kept in SharedPreferences on the phone only. No files, photos, messages, contacts or location are read. No data leaves the phone — the Flutter app does not call the backend at all.
+- No API keys anywhere. Gemini (official `google-genai` SDK, backend only) is not in this phase.
+- No auth, no database, no scan history in this phase.
 
 ## Unresolved issues / limitations
 
-See `docs/LIMITATIONS.md` and `docs/TEST_RESULTS.md`. In short: Flutter was **not** compiled or run on a phone here (no Flutter / Android SDK on this machine), so `flutter analyze`, `flutter test` and the real-device checks are **not yet verified** — they are for you to run on your laptop and phone. Only the backend tests and live `/health` smoke test were actually run here, and their exact output is in `docs/TEST_RESULTS.md`.
+See `docs/LIMITATIONS.md`, `docs/PERFORMANCE.md`, `docs/MONITORING.md`, and `docs/TEST_RESULTS.md`. In short: Flutter `analyze` / `test` results in `docs/TEST_RESULTS.md` are the ones actually obtained here; the real-device checks (including the frame-skipping measurement and the notification end-to-end test) must be run by you on the SM-A065F — they are not claimed as tested until you run them.

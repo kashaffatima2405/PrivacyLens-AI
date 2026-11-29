@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/theme/app_theme.dart';
+import '../../core/theme/app_theme.dart';
 
 /// Shared loading / empty / error states. Every screen uses these
 /// instead of inventing its own, so an empty list is never shown

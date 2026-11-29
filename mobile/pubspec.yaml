@@ -1,16 +1,16 @@
 name: privacylens
-description: "PrivacyLens AI — Phase 1: real installed apps and permission inspection on Android."
+description: "PrivacyLens AI — Phase 2: improved UI, performance, and proactive new-app monitoring."
 # Prevent accidental publishing to pub.dev.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ^3.13.0
   flutter: ">=3.47.0"
 
-# Phase 1 deliberately has NO third-party Dart dependencies.
-# Only the Flutter SDK is used, so there is nothing extra to audit,
-# and no package can force a higher compileSdk than 36.
+# Still NO third-party Dart dependencies. Only the Flutter SDK is
+# used, so there is nothing extra to audit. WorkManager is an
+# Android (Gradle) dependency only, not a Dart package.
 dependencies:
   flutter:
     sdk: flutter
