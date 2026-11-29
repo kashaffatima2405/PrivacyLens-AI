@@ -1,0 +1,30 @@
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.env
+mobile/.dart_tool/
+mobile/build/
+mobile/android/local.properties
+
+# Secrets and credentials
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.jks
+**/*.keystore
+**/key.properties
+
+# Generated files
+**/.gradle/
+**/.dart_tool/
+**/build/
+**/*.pyc
+**/*.apk
+**/*.aab
+**/*.zip
+**/*.log
+**/.idea/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/local.properties

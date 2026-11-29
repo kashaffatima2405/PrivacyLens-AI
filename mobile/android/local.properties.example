@@ -1,0 +1,9 @@
+# Copy this file to local.properties and adjust the paths for your machine.
+# local.properties is git-ignored and must NOT be committed — it contains
+# machine-specific paths. On Muhammad's laptop the SDK is at E:\Sdk.
+# Use double backslashes on Windows.
+flutter.sdk=D:\\dev\\flutter
+sdk.dir=E:\\Sdk
+flutter.buildMode=debug
+flutter.versionName=0.1.0
+flutter.versionCode=1
