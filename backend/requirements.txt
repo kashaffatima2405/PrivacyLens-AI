@@ -1,5 +1,9 @@
-# PrivacyLens AI backend — Phase 1
+# PrivacyLens AI backend — Phase 3
 # Python 3.12 on Windows. All of these have prebuilt wheels for 3.12.
-# Do NOT add google-genai / google-generativeai in Phase 1 — Gemini is Phase 2.
+# No new dependency beyond httpx (already a dev dependency in
+# Phase 1/2): HTML parsing uses the Python standard library.
+# Do NOT add google-genai / google-generativeai in Phase 3 — Gemini
+# is a later phase.
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
+httpx==0.28.1

@@ -5,6 +5,7 @@ import '../../core/errors/app_exception.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/monitoring_status.dart';
 import '../../data/repositories/app_repository.dart';
+import '../../data/services/policy_discovery_service.dart';
 import '../widgets/monitoring_onboarding_dialog.dart';
 
 /// Settings: new-app alerts, notification permission, limits,
@@ -32,11 +33,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _notice;
   bool _loading = true;
   bool _busy = false;
+  String _backendUrl = '';
+  String? _backendHealth;
+  final TextEditingController _backendUrlController = TextEditingController();
+  final PolicyDiscoveryService _discoveryService = PolicyDiscoveryService();
 
   @override
   void initState() {
     super.initState();
     _loadStatus();
+  }
+
+  @override
+  void dispose() {
+    _backendUrlController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadStatus() async {
@@ -46,9 +57,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     try {
       final status = await widget.repository.monitoringStatus();
+      final backendUrl = await _discoveryService.backendUrl();
       if (!mounted) return;
       setState(() {
         _status = status;
+        _backendUrl = backendUrl;
+        _backendUrlController.text = backendUrl;
         _loading = false;
       });
     } on AppScannerException catch (e) {
@@ -59,6 +73,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _loading = false;
       });
     }
+  }
+
+  Future<void> _saveBackendUrl() async {
+    final url = _backendUrlController.text.trim();
+    if (url.isEmpty) return;
+    setState(() => _busy = true);
+    final saved = await _discoveryService.setBackendUrl(url);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (saved != null) {
+        _backendUrl = saved;
+        _notice = 'Backend address saved: $saved';
+      } else {
+        _error =
+            'That address was not accepted. It must start with http:// or https://.';
+      }
+    });
+  }
+
+  Future<void> _checkBackendHealth() async {
+    setState(() => _busy = true);
+    final ok = await _discoveryService.checkBackendHealth();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _backendHealth =
+          ok
+              ? 'Backend is reachable at $_backendUrl.'
+              : 'Backend could not be reached at $_backendUrl. Start it first (see the setup guide).';
+    });
   }
 
   Future<void> _onToggle(bool enabled) async {
@@ -171,6 +216,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  String _readableTime(String? iso) {
+    if (iso == null || iso.isEmpty) return 'Never';
+    try {
+      final dt = DateTime.parse(iso).toLocal();
+      return '${dt.day}/${dt.month}/${dt.year} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    } catch (_) {
+      return iso;
+    }
+  }
+
+  Widget _diagRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 150,
+            child: Text(
+              label,
+              style: const TextStyle(color: AppTheme.textMuted),
+            ),
+          ),
+          Expanded(child: Text(value)),
+        ],
+      ),
+    );
   }
 
   @override
@@ -329,6 +403,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const MonitoringLimitationsCard(),
                   const SizedBox(height: 16),
                   const Text(
+                    'Monitoring diagnostics',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'If a new app arrives but no message appears, check here first — a missed notification is shown here instead of staying silent.',
+                    style: TextStyle(color: AppTheme.textMuted),
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _diagRow(
+                            'Monitoring',
+                            (_status?.enabled ?? false) ? 'On' : 'Off',
+                          ),
+                          _diagRow(
+                            'Notifications',
+                            (_status?.notificationsGranted ?? false)
+                                ? 'Allowed'
+                                : 'Not allowed',
+                          ),
+                          _diagRow(
+                            'Last successful check',
+                            _readableTime(_status?.lastCheckIso),
+                          ),
+                          _diagRow(
+                            'Last new app found',
+                            _status?.lastDetectedAppName != null
+                                ? '${_status!.lastDetectedAppName} (${_status!.lastDetectedPackage}) · ${_readableTime(_status!.lastDetectedIso)}'
+                                : 'None yet',
+                          ),
+                          _diagRow(
+                            'Last install event seen',
+                            _status?.lastReceiverEvent ?? 'None yet',
+                          ),
+                          _diagRow(
+                            'Last background check ran',
+                            _readableTime(_status?.lastWorkRunIso),
+                          ),
+                          if (_status?.lastNotificationError != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Notification problem: ${_status!.lastNotificationError}',
+                              style: const TextStyle(color: AppTheme.danger),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _busy ? null : _checkNow,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Run a check now'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Backend (policy checks)',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Privacy Policy and Terms are looked up through this backend. For local testing it is the backend on your laptop; for a public setup, change it to your HTTPS address.',
+                    style: TextStyle(color: AppTheme.textMuted),
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TextField(
+                            controller: _backendUrlController,
+                            decoration: const InputDecoration(
+                              labelText: 'Backend address',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: FilledButton(
+                                  onPressed: _busy ? null : _saveBackendUrl,
+                                  child: const Text('Save address'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton(
+                                  onPressed:
+                                      _busy ? null : _checkBackendHealth,
+                                  child: const Text('Test connection'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_backendHealth != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(_backendHealth!),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
                     'About & limits',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
@@ -340,7 +531,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'PrivacyLens AI — Phase 2',
+                            'PrivacyLens AI — Phase 3',
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
                           if (widget.deviceLabel != null)

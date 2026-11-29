@@ -1,10 +1,41 @@
-# PrivacyLens AI — Phase 2
+# PrivacyLens AI — Phase 3
 
-> **Phase 2, 2026-11-28.** Phase 1 was verified by Muhammad on his Samsung SM-A065F (Android 16, API 36): `flutter analyze` zero errors / zero warnings / one info lint, `flutter test` 17 tests passed, APK built and installed, 422 apps detected, consent and permission inspection working. This ZIP keeps all of that working and adds the Phase 2 work below. No Gemini, no live screen capture.
+> **Phase 3, 2026-11-28.** Phase 2 was verified by Muhammad on his Samsung SM-A065F (Android 16, API 36): `flutter analyze` zero errors / zero warnings / one info lint, `flutter test` 46/46 passed, APK built and installed, monitoring enabled, notification permission enabled. **One real failure was reported: a newly installed app appeared in the list but no notification appeared.** This ZIP fixes that monitoring failure and adds Phase 3 policy discovery. No Gemini, no live screen capture.
 >
-> **Your local corrections are preserved:** Java 21 (not Java 25) to run Gradle, NDK 28.2.13676358 pinned in `app/build.gradle.kts`, Android SDK `E:\Sdk`, Flutter `C:\flutter`, and `android.permission.INTERNET` in `AndroidManifest.xml` for Dart VM debugging.
+> **Your local corrections are preserved:** Java 21 (not Java 25) to run Gradle, NDK 28.2.13676358 pinned in `app/build.gradle.kts`, Android SDK `E:\Sdk`, Flutter `C:\flutter`, and `android.permission.INTERNET` in `AndroidManifest.xml` for Dart VM debugging. **NewAppReceiver stays `android:exported="false"`** — see the monitoring fix below for why that matters.
 
-## What Phase 2 adds
+## What Phase 3 fixes and adds
+
+**Part A — Monitoring notification fix (the reported failure)**
+
+Why the notification did not appear, after investigating the Phase 2 code:
+1. The manifest receiver was changed locally to `android:exported="false"`. A manifest receiver with `exported="false"` only receives intents from the same app — it does **not** receive the system's `PACKAGE_ADDED` broadcast. That is an Android platform rule, not a code bug, and it cannot be bypassed without `exported="true"` (forbidden by you) or a foreground service (also forbidden by you).
+2. There was no app-resume check: only Settings > "Check now" compared the snapshot. Opening the app showed the new app in the list but never compared the snapshot, so no notification was produced until WorkManager ran (up to 15 minutes later).
+3. The old code saved the snapshot and marked the app as notified **before** attempting the notification. If the notification was dropped, the app was lost forever.
+
+What changed:
+- Package broadcasts are now registered **dynamically** in `PrivacyLensApplication` (`RECEIVER_EXPORTED`, while the process is alive), so installs are caught live while PrivacyLens is open or running in the background. The manifest receiver stays `exported="false"` and handles **only** the internal "Not now" action, which arrives as an explicit broadcast from our own PendingIntent and works with `exported="false"`. Do NOT add `PACKAGE_*` actions back to the manifest — they would silently never fire.
+- **App-resume check:** every time you open PrivacyLens (or it comes back to the foreground), it compares the installed list with its snapshot and alerts for any app it missed. A normal list refresh never touches the snapshot, so a refresh can never mark a new app as seen before notification processing.
+- Notification is attempted **first**; only a successfully shown notification marks the app as notified. A failed delivery is recorded and the app is retried on the next check.
+- **Settings > Monitoring diagnostics** shows: monitoring on/off, notification permission, last successful check, last new app found, last install event seen, last background check run, and any notification delivery error.
+- **Honest limit, still in force:** while PrivacyLens is force-stopped, no notification can appear — Android blocks install events and background work until you open the app again. The resume check is what catches it then. There is no foreground service and no persistent monitoring.
+
+**Part B — Policy discovery (Phase 3)**
+
+- From the permission screen, **Find Privacy Policy and Terms** asks your permission first (it states exactly what will be sent: this one app's name and package name — never your installed-app list), then the backend looks up the official Play Store listing, the Privacy Policy, the Terms and Conditions, and the Data Safety section.
+- The investigation screen shows the real steps — checking permissions, finding official information, finding Privacy Policy, finding Terms, checking Data Safety, preparing the report — with each step's real status: **Confirmed / Not confirmed / Not found / Partly read**. While the backend is working it shows one honest "Contacting the backend…" state; it does not animate steps as if they were finishing.
+- Documents are verified only when their link was found on the official Play Store listing or the developer's own website **and** the document was actually read. Manual links and pasted text are always shown as "Not confirmed".
+- Manual fallback is built in: paste an official link or the document text when automatic discovery fails.
+- Data Safety is usually **Not found** here, honestly: the Play Store loads that section with JavaScript, which a static fetch cannot read. Open the Play Store listing on your phone for the full section.
+
+**Part C — Backend (Phase 3)**
+
+- FastAPI backend extended with `POST /discover` (plus the existing `GET /` and `GET /health`). Stateless: nothing is stored, no database, no files.
+- Modular services: `discovery/safe_fetch.py` (SSRF protection), `discovery/parser.py` (HTML text/links, standard library only), `discovery/verifier.py` (source verification), `discovery/discovery.py` (the investigation).
+- SSRF protection: only `https`, only port 443, no userinfo, no localhost, every resolved IP must be public (private / loopback / link-local including 169.254.169.254 are rejected), at most 3 redirects (each re-checked), 10 s timeout, 2 attempts, 2 MB cap with truncation reported.
+- The backend URL is configurable: Settings > Backend (policy checks). Default is `http://127.0.0.1:8000` for local testing. For a public setup, change it to your HTTPS address. **Note for local testing:** on your phone, `127.0.0.1` is the phone itself, not your laptop — use your laptop's Wi-Fi address (e.g. `http://192.168.1.5:8000`) in Settings, and start uvicorn with `--host 0.0.0.0` so the phone can reach it. See the backend section below.
+
+**Not in Phase 3:** Gemini integration, risk reports, live screen capture / OCR. Do not expect those buttons or screens — they do not exist yet.
 
 **Part A — UI for ordinary users**
 - Bottom navigation: Home (dashboard) / Apps / Settings.
@@ -49,42 +80,47 @@ privacylens/
           permission_explainer.dart    # plain explanation per permission
           installation_detector.dart   # pure new-install detection
       data/
-        models/                        # InstalledApp, AppPermission, PermissionResult, MonitoringStatus
+        models/                        # InstalledApp, AppPermission, PermissionResult, MonitoringStatus, DiscoveryResult
         services/
           app_scanner_service.dart     # MethodChannel wrapper
           app_icon_cache.dart          # lazy icon cache (Part B)
           monitoring_service.dart      # monitoring channel wrapper
+          policy_discovery_service.dart # POST /discover, backend URL (Phase 3)
         repositories/app_repository.dart  # list cache + monitoring
       presentation/
-        app_shell.dart                 # Home / Apps / Settings, loads apps once
+        app_shell.dart                 # Home / Apps / Settings, loads apps once, resume check (Phase 3)
         load_state.dart
         screens/
           home_screen.dart             # dashboard
           apps_screen.dart             # Your / System / All filters
-          settings_screen.dart         # monitoring, notifications, limits
-          permission_detail_screen.dart # categories, Advanced details, Open settings
-        widgets/                       # app tile (lazy icon), consent, permission tile, onboarding
+          settings_screen.dart         # monitoring, diagnostics, backend URL, limits
+          permission_detail_screen.dart # categories, Advanced details, Open settings, Find policy
+          policy_discovery_screen.dart # investigation steps + manual fallback (Phase 3)
+        widgets/                       # app tile (lazy icon), consent, permission tile, onboarding, discovery consent
     android/
       app/src/main/AndroidManifest.xml # INTERNET + POST_NOTIFICATIONS + NewAppReceiver
       app/src/main/kotlin/com/privacylens/app/
         MainActivity.kt                # stores notification Scan Now package
-        AppScannerPlugin.kt            # PackageManager bridge + monitoring methods
+        PrivacyLensApplication.kt      # dynamic package receiver + WorkManager re-schedule (Phase 3)
+        BackendSettings.kt             # backend URL storage (Phase 3)
+        AppScannerPlugin.kt            # PackageManager bridge + monitoring + backend URL methods
         MonitoringManager.kt           # local snapshot, WorkManager scheduling
         NotificationHelper.kt          # new-app notification + actions
         NewAppReceiver.kt              # install broadcasts + Not now action
         NewAppCheckWorker.kt           # WorkManager periodic check
       settings.gradle.kts / app/build.gradle.kts  # AGP 8.13.2, Kotlin 2.2.20, NDK 28.2.13676358, WorkManager 2.10.0
-    test/                  # 9 test files (see docs/TEST_RESULTS.md)
+    test/                  # 11 test files (see docs/TEST_RESULTS.md)
     pubspec.yaml           # NO third-party Dart dependencies
-  backend/                 # FastAPI, Python 3.12 — unchanged in Phase 2
-    app/main.py            # GET / and GET /health only
-    tests/test_health.py
+  backend/                 # FastAPI, Python 3.12 — Phase 3: POST /discover
+    app/main.py            # GET /, GET /health, POST /discover
+    app/discovery/         # safe_fetch, parser, verifier, discovery, models
+    tests/                 # test_health, test_discovery, test_safe_fetch, test_parser_verifier
   docs/
     ARCHITECTURE.md
     LIMITATIONS.md
     PERFORMANCE.md         # Part B: what was optimised, what needs profiling
     MONITORING.md          # Part C: how detection works and its limits
-    PHASE2_TESTING_CHECKLIST.md
+    PHASE3_TESTING_CHECKLIST.md
     TEST_RESULTS.md        # actual results run here + what was NOT run here
 ```
 
@@ -107,7 +143,7 @@ java -version
 
 Adjust the path to your Java 21 install if it is different. `java -version` must show 21. If it shows 25, `flutter run` will fail the way it did in Phase 1.
 
-### 1. Backend (unchanged)
+### 1. Backend (Phase 3 — run this first, policy checks need it)
 
 ```powershell
 cd D:\PrivacyLens\privacylens\backend
@@ -118,11 +154,19 @@ pip install -r requirements-dev.txt
 python -m pytest tests -v
 ```
 
-Expected: **4 passed**. Then, if you want the server running:
+Expected: **26 passed**. Then start the server:
 
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+For the phone to reach the backend (policy checks from the phone), use your laptop's Wi-Fi address instead. Find it with `ipconfig` (look for the Wi-Fi IPv4 address, e.g. `192.168.1.5`), then:
+
+```powershell
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Then in PrivacyLens go to Settings > Backend (policy checks), set the address to `http://192.168.1.5:8000` (your real address, not this example), tap **Save address**, then **Test connection**. It must say the backend is reachable. If Windows Firewall asks, allow Python/uvicorn on the private network. `127.0.0.1` on the phone means the phone itself — it will never reach your laptop.
 
 ### 2. Flutter app
 
@@ -176,7 +220,7 @@ The APK is at `mobile\build\app\outputs\flutter-apk\app-debug.apk`.
 
 ## What to verify first on the phone
 
-Full checklist: `docs/PHASE2_TESTING_CHECKLIST.md`. The must-pass checks are:
+Full checklist: `docs/PHASE3_TESTING_CHECKLIST.md`. The must-pass checks are:
 
 1. Home shows real counts (422 total on your phone, split into your apps / system apps) and the three tabs work.
 2. Apps tab defaults to your apps; System and All filters change the list; search works.
@@ -184,8 +228,9 @@ Full checklist: `docs/PHASE2_TESTING_CHECKLIST.md`. The must-pass checks are:
 4. **Check this app** opens the permission screen with groups, plain labels, and Advanced details. Compare one app with Android Settings > Apps > that app > Permissions — granted / not-granted must match.
 5. **Open this app in Android settings** opens the system settings for that app. Changing a permission there, then re-checking in PrivacyLens, must show the new state.
 6. Monitoring stays **off** by default. Turning it on in Settings shows the onboarding first, then no notification for the apps already installed.
-7. Install a new app (any small app from the Play Store), wait for the notification, tap **Check this app** — it must open the consent dialog for that new app. Tap **Not now** on another new app — it must dismiss without scanning.
+7. Install a new app (any small app from the Play Store), wait for the notification, tap **Check this app** — it must open the consent dialog for that new app. Tap **Not now** on another new app — it must dismiss without scanning. Then check **Settings > Monitoring diagnostics**: it must show the last new app found and the last install event seen, with no notification error.
 8. Backend `/health` still returns `ok`.
+9. With the backend running and reachable from the phone, open an app, tap **Find Privacy Policy and Terms**, approve the consent dialog, and check the investigation screen: steps show real statuses, documents show their source URLs, and nothing is presented as confirmed unless it was found on an official page.
 
 If any of those fails, stop and paste the exact error — do not approve the next phase yet.
 
@@ -193,11 +238,11 @@ If any of those fails, stop and paste the exact error — do not approve the nex
 
 Android 11+ limits which installed apps an app can see. This build declares `QUERY_ALL_PACKAGES` for the sideload demo, plus a `<queries>` launcher-intent fallback. Google Play requires a Permissions Declaration Form for `QUERY_ALL_PACKAGES` and review takes days — Play Store is **not** the deployment path. New-app alerts are limited too: if PrivacyLens is force-stopped, Android delivers no install events and runs no periodic check until you open the app again, and the periodic check runs about every 15 minutes at most. Full details: `docs/LIMITATIONS.md` and `docs/MONITORING.md`. The app shows these limits in Settings.
 
-## Privacy — Phase 2
+## Privacy — Phase 3
 
 - No scan without explicit consent, per app. Monitoring alerts never scan by themselves.
 - Only permission names and their granted state are read, on-device, via PackageManager.
-- The installed-app snapshot for monitoring is kept in SharedPreferences on the phone only. No files, photos, messages, contacts or location are read. No data leaves the phone — the Flutter app does not call the backend at all.
+- The installed-app snapshot for monitoring is kept in SharedPreferences on the phone only. No files, photos, messages, contacts or location are read. No data leaves the phone — except one thing, and only after you approve it: a policy check sends **only that one app's name and package name** to the backend you configured in Settings. Your installed-app list is never sent. The backend stores nothing.
 - No API keys anywhere. Gemini (official `google-genai` SDK, backend only) is not in this phase.
 - No auth, no database, no scan history in this phase.
 

@@ -171,6 +171,26 @@ class AppScannerPlugin :
                     true
                 }
             }
+            "ensureMonitoringWork" -> {
+                // Re-schedule WorkManager without re-taking the
+                // baseline (so a lost schedule never consumes a
+                // pending new-app detection). Used on app start.
+                runInBackground(result) {
+                    MonitoringManager.ensurePeriodicCheck(context)
+                    true
+                }
+            }
+            "getBackendUrl" -> {
+                result.success(BackendSettings.getBackendUrl(context))
+            }
+            "setBackendUrl" -> {
+                val url = call.argument<String>("url")
+                if (url.isNullOrBlank()) {
+                    result.error("INVALID_ARGUMENT", "url is required.", null)
+                } else {
+                    result.success(BackendSettings.setBackendUrl(context, url.trim()))
+                }
+            }
             else -> result.notImplemented()
         }
     }

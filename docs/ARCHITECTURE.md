@@ -1,4 +1,4 @@
-# Architecture — Phase 2
+# Architecture — Phase 3
 
 ## Layers
 
@@ -15,7 +15,10 @@ Flutter UI (presentation/)
             -> NotificationHelper / NewAppReceiver / NewAppCheckWorker
 ```
 
-The backend is separate and is NOT called by the app in Phase 2.
+The backend is separate. In Phase 3 the app calls it ONLY for policy
+discovery (`POST /discover`, one app, after consent) via
+`PolicyDiscoveryService` (dart:io HttpClient, no third-party package).
+Monitoring still never calls the backend.
 It exists only as a foundation (`GET /health`) for a later phase.
 
 ## Why this shape
@@ -86,14 +89,13 @@ Dart converts every one to a typed `AppScannerException`.
 
 ## Backend
 
-`backend/app/main.py` — FastAPI, two routes only. `config.py` reads
+`backend/app/main.py` — FastAPI: `GET /`, `GET /health`, `POST /discover`. `config.py` reads
 only `PRIVACYLENS_HOST` / `PRIVACYLENS_PORT` from the environment.
-No secrets, no database, no auth in Phase 2.
+No secrets, no database, no auth in Phase 3. Discovery is stateless.
 
 ## What changes in a later phase (not built now)
 
 - Backend: add `google-genai` (official SDK), policy fetcher/parser,
   permission-to-data mapping, risk engine, `POST /analyze`.
-- App: add a backend client, a policy/manual-scan screen, a report
-  screen, and local scan history (SQLite) — only after Phase 2 is
+- App: add a report screen and local scan history (SQLite) — only after Phase 3 is
   verified on the real phone.

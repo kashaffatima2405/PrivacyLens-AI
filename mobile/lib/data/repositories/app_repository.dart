@@ -94,5 +94,7 @@ class AppRepository {
 
   Future<void> resetMonitoringBaseline() => _monitoring.resetBaseline();
 
+  Future<void> ensureMonitoringWork() => _monitoring.ensureMonitoringWork();
+
   Future<String?> pendingScanPackage() => _monitoring.getPendingScanPackage();
 }

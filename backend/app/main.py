@@ -1,28 +1,32 @@
-"""PrivacyLens AI backend — Phase 1 minimal foundation.
+"""PrivacyLens AI backend — Phase 3.
 
-Only two endpoints exist in Phase 1:
-  GET /        — service info, no data.
-  GET /health  — health check used by the testing checklist.
+Endpoints:
+  GET  /          — service info, no data.
+  GET  /health    — health check used by the testing checklist.
+  POST /discover  — policy discovery for ONE app, with the user's
+                   explicit consent. Stateless: nothing is stored,
+                   no database, no files, no inventory is accepted.
 
-Deliberately NOT in Phase 1 (do not add them here):
-  - No Gemini integration (Phase 2, official google-genai SDK).
-  - No policy discovery, no scan storage, no authentication,
-    no database. Adding any of those now would violate the
-    Phase 1 scope and the "no unnecessary dependencies" rule.
-  - The Flutter app does NOT call this backend in Phase 1.
-    App listing and permission inspection are fully on-device
-    via the Kotlin platform channel.
+Deliberately NOT here (do not add them in Phase 3):
+  - No Gemini integration (a later phase, official google-genai SDK).
+  - No scan storage, no authentication, no database.
+  - The Flutter app sends only one selected app's name and package
+    per discovery request — never the installed-app inventory.
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from .config import settings
+from .discovery.discovery import DiscoveryService
+from .discovery.models import DiscoverRequest, DiscoverResponse
 
 app = FastAPI(
     title="PrivacyLens AI Backend",
     version=settings.version,
-    description="Phase 1 foundation: health check only.",
+    description="Phase 3: health check + policy discovery for one app.",
 )
+
+_discovery = DiscoveryService()
 
 
 @app.get("/")
@@ -30,7 +34,7 @@ def root() -> dict[str, str]:
     return {
         "service": settings.service_name,
         "version": settings.version,
-        "phase": "1",
+        "phase": "3",
         "status": "ok",
     }
 
@@ -42,3 +46,18 @@ def health() -> dict[str, str]:
         "service": settings.service_name,
         "version": settings.version,
     }
+
+
+@app.post("/discover", response_model=DiscoverResponse)
+def discover(request: DiscoverRequest) -> DiscoverResponse:
+    if not request.consent:
+        raise HTTPException(
+            status_code=403,
+            detail="Consent is required: approve sending this app's name "
+            "and package name to the backend before discovery runs.",
+        )
+    try:
+        request.validated_package()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _discovery.discover(request)

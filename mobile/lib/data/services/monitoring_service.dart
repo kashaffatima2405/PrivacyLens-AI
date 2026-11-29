@@ -139,6 +139,21 @@ class MonitoringService {
     }
   }
 
+  /// Re-schedules WorkManager without re-taking the baseline.
+  /// Used on app start so a lost schedule never consumes a
+  /// pending new-app detection.
+  Future<void> ensureMonitoringWork() async {
+    try {
+      await _channel.invokeMethod<void>(
+        AppConstants.methodEnsureMonitoringWork,
+      );
+    } on PlatformException {
+      // Best-effort: the periodic check is a fallback only.
+    } on MissingPluginException {
+      // Same: the resume check below still runs.
+    }
+  }
+
   /// Package name the app was opened for via a notification's
   /// Scan Now action, or null. The native side clears it after read.
   Future<String?> getPendingScanPackage() async {

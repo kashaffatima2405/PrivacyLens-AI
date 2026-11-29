@@ -22,6 +22,11 @@ class AppConstants {
   static const String methodCheckNewAppsNow = 'checkNewAppsNow';
   static const String methodResetMonitoringBaseline =
       'resetMonitoringBaseline';
+  static const String methodEnsureMonitoringWork = 'ensureMonitoringWork';
+
+  // Backend URL (Phase 3) — stored natively, not hardcoded in Dart.
+  static const String methodGetBackendUrl = 'getBackendUrl';
+  static const String methodSetBackendUrl = 'setBackendUrl';
 
   static const String argPackageName = 'packageName';
   static const String argIncludeIcons = 'includeIcons';
@@ -43,7 +48,13 @@ class AppConstants {
       'If you force-stop PrivacyLens, Android will not deliver install events '
       'or run its periodic check until you open the app again. Alerts are also '
       'checked about every 15 minutes in the background, not instantly, because '
-      'Android limits how often background work can run.';
+      'Android limits how often background work can run. '
+      'Phase 3 fix: while PrivacyLens is open or running in the background, '
+      'installs are also watched live; and every time you open the app, '
+      'PrivacyLens compares the installed list with its last snapshot and '
+      'alerts you about any app it missed. A notification still cannot '
+      'appear while the app is force-stopped, because Android blocks that '
+      'until you open the app again — the resume check is what catches it then.';
 
   static const String noMaliciousClaim =
       'Asking for a sensitive permission does not mean an app is unsafe or '

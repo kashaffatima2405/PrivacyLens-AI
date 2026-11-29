@@ -16,7 +16,8 @@ import androidx.work.WorkerParameters
  * WorkManager respects Android scheduling: the check is not exact,
  * may be deferred while the device is idle or in battery saver,
  * and does not run while the app is force-stopped. That limitation
- * is disclosed in Settings.
+ * is disclosed in Settings. The worker records its run time in
+ * the diagnostics, so a missing run is visible instead of silent.
  */
 class NewAppCheckWorker(
     appContext: Context,
@@ -24,6 +25,7 @@ class NewAppCheckWorker(
 ) : Worker(appContext, params) {
     override fun doWork(): Result {
         return try {
+            MonitoringManager.recordWorkRun(applicationContext)
             if (!MonitoringManager.isEnabled(applicationContext)) {
                 return Result.success()
             }

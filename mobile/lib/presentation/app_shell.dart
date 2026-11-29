@@ -26,21 +26,71 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   List<InstalledApp> _allApps = <InstalledApp>[];
   String? _errorMessage;
   String? _deviceLabel;
   MonitoringStatus? _monitoring;
   AppLoadState _state = AppLoadState.loading;
-  bool _pendingScanHandled = false;
+  bool _resumeCheckRunning = false;
 
   AppRepository get _repository => widget.repository;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Phase 3 fix: the missing app-resume check. Every time the
+    // app comes back to the foreground, compare the installed
+    // list with the snapshot and alert for any new app the
+    // broadcast or WorkManager missed. This runs AFTER the list
+    // load (which never touches the snapshot), so a refresh can
+    // never mark a new app as seen before notification processing.
+    if (state == AppLifecycleState.resumed) {
+      _runResumeCheck();
+    }
+  }
+
+  /// Snapshot comparison on resume. Does nothing when monitoring
+  /// is off. Shows the consent dialog for a newly found app, and
+  /// also re-checks for a pending Scan Now tap.
+  Future<void> _runResumeCheck() async {
+    if (_resumeCheckRunning || _state != AppLoadState.loaded) return;
+    _resumeCheckRunning = true;
+    try {
+      await _repository.ensureMonitoringWork();
+      final found = await _repository.checkNewAppsNow();
+      if (found.isNotEmpty && mounted) {
+        // Refresh the list so the new app is visible, then offer
+        // the consent dialog for the first newly found app.
+        final apps = await _repository.refreshInstalledApps();
+        if (!mounted) return;
+        setState(() => _allApps = apps);
+        await _onAppTapped(found.first);
+      } else {
+        await _handlePendingScan();
+      }
+      final status = await _repository.monitoringStatus();
+      if (mounted) setState(() => _monitoring = status);
+    } catch (_) {
+      // Resume check is best-effort; a failure here must not
+      // break the app. Settings > Diagnostics shows the last
+      // successful check and any delivery error.
+    } finally {
+      _resumeCheckRunning = false;
+    }
   }
 
   Future<void> _load({bool forceRefresh = false}) async {
@@ -81,6 +131,11 @@ class _AppShellState extends State<AppShell> {
         _monitoring = monitoring;
         _state = AppLoadState.loaded;
       });
+      // Phase 3: after the first load, run the snapshot comparison
+      // immediately (in case an app was installed while PrivacyLens
+      // was closed) and re-schedule the periodic check if needed.
+      await _repository.ensureMonitoringWork();
+      await _runResumeCheck();
       await _handlePendingScan();
     } on AppScannerException catch (e) {
       if (!mounted) return;
@@ -98,11 +153,13 @@ class _AppShellState extends State<AppShell> {
   }
 
   /// A notification's Scan Now action opens the app with a pending
-  /// package. Handle it once, after the list has loaded, by showing
-  /// the normal consent dialog for that app.
+  /// package. Show the normal consent dialog for that app.
+  /// Unlike Phase 2, this is NOT once-only: a notification can be
+  /// tapped while the app is already open, so every resume
+  /// re-checks for a new pending package. The native side clears
+  /// the pending package after read, so the same tap is never
+  /// handled twice.
   Future<void> _handlePendingScan() async {
-    if (_pendingScanHandled) return;
-    _pendingScanHandled = true;
     final packageName = await _repository.pendingScanPackage();
     if (packageName == null || !mounted) return;
     final match = _allApps.where((a) => a.packageName == packageName);

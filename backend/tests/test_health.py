@@ -18,7 +18,7 @@ def test_health_returns_ok():
     body = response.json()
     assert body["status"] == "ok"
     assert body["service"] == "privacylens-backend"
-    assert body["version"] == "0.1.0-phase1"
+    assert body["version"] == "0.3.0-phase3"
 
 
 def test_root_returns_service_info():
@@ -26,7 +26,7 @@ def test_root_returns_service_info():
     assert response.status_code == 200
     body = response.json()
     assert body["service"] == "privacylens-backend"
-    assert body["phase"] == "1"
+    assert body["phase"] == "3"
     assert body["status"] == "ok"
 
 

@@ -1,4 +1,4 @@
-# Limitations & unresolved issues — Phase 2
+# Limitations & unresolved issues — Phase 3
 
 ## 1. Android package visibility (the big one)
 
@@ -22,7 +22,7 @@ Consequences:
 - If Play Store submission is ever required, expect to justify the
   permission or redesign around `<queries>` + user-picked apps.
 
-## 2. What Phase 2 does NOT do
+## 2. What Phase 3 does NOT do
 
 - No Gemini AI, no risk score, no risk report.
 - No privacy-policy or Terms discovery or comparison.
@@ -106,3 +106,20 @@ Consequences:
 - [ ] Does installing a new app show a notification with its real name, and does "Check this app" open the consent dialog for that app?
 - [ ] Does updating an app NOT show a new-app notification?
 - [ ] After the fix, how many frames are skipped on first load and on fast scrolling? (see PERFORMANCE.md)
+
+
+## Phase 3 limitations
+
+- **Notifications while force-stopped:** impossible by Android design.
+  The resume check catches the missed install when the app is next
+  opened. No foreground service is used to bypass this.
+- **Play Store discovery:** Google loads Data Safety with JavaScript,
+  so a static fetch usually reports it as unavailable. Google may
+  also block or rate-limit automated Play Store fetches; the manual
+  link / pasted-text fallback is the backup. A live Play fetch from
+  this VM failed and was reported honestly as unavailable — it must
+  be tested from the laptop's internet.
+- **Phone reaching the backend:** `127.0.0.1` on the phone is the
+  phone itself. For policy checks the backend must run with
+  `--host 0.0.0.0` and the phone must use the laptop's Wi-Fi address
+  in Settings > Backend.

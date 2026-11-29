@@ -26,7 +26,7 @@
 
     <application
         android:label="PrivacyLens AI"
-        android:name="${applicationName}"
+        android:name=".PrivacyLensApplication"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
@@ -48,20 +48,22 @@
             </intent-filter>
         </activity>
 
-        <!-- Phase 2: install / update / remove events + notification actions.
-             Exported so the Android system can deliver package broadcasts
-             to it. The receiver only acts on the package name in the
-             intent data and on PrivacyLens' own notification actions. -->
-      <receiver
-    android:name=".NewAppReceiver"
-    android:exported="false">
-
-            <intent-filter>
-                <action android:name="android.intent.action.PACKAGE_ADDED" />
-                <action android:name="android.intent.action.PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.PACKAGE_REMOVED" />
-                <data android:scheme="package" />
-            </intent-filter>
+        <!-- Phase 3 fix, preserved local correction:
+             android:exported="false". A manifest receiver with
+             exported="false" only receives intents from this app,
+             so it CANNOT receive the system's PACKAGE_ADDED
+             broadcast — that is why Phase 2 notifications did not
+             appear. Package broadcasts are therefore registered
+             DYNAMICALLY in PrivacyLensApplication (RECEIVER_EXPORTED,
+             while the process is alive). This manifest receiver
+             handles ONLY our own internal "Not now" notification
+             action, which arrives as an explicit broadcast from
+             our own PendingIntent and works with exported="false".
+             Do NOT add PACKAGE_* actions back here: they would
+             silently never fire. -->
+        <receiver
+            android:name=".NewAppReceiver"
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.privacylens.NOT_NOW" />
             </intent-filter>

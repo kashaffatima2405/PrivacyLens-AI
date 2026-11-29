@@ -7,6 +7,7 @@ import '../../data/models/app_permission.dart';
 import '../../data/models/installed_app.dart';
 import '../../data/models/permission_result.dart';
 import '../../data/repositories/app_repository.dart';
+import '../screens/policy_discovery_screen.dart';
 import '../widgets/permission_tile.dart';
 import '../widgets/state_widgets.dart';
 
@@ -127,6 +128,7 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
             ),
           ),
           _settingsButton(),
+          _discoveryButton(),
         ],
       );
     }
@@ -249,8 +251,45 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
           ),
         ),
         _settingsButton(),
+        _discoveryButton(),
         const SizedBox(height: 16),
       ],
+    );
+  }
+
+  Widget _discoveryButton() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OutlinedButton.icon(
+            onPressed:
+                _result == null
+                    ? null
+                    : () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder:
+                              (_) => PolicyDiscoveryScreen(
+                                app: widget.app,
+                                permissions: _result!,
+                              ),
+                        ),
+                      );
+                    },
+            icon: const Icon(Icons.policy_outlined),
+            label: const Text('Find Privacy Policy and Terms'),
+          ),
+          const Text(
+            'Looks up this app\'s official Privacy Policy, Terms and '
+            'Data Safety on the Play Store. It asks your permission first '
+            'and only sends this app\'s name and package name.',
+            style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
     );
   }
 
