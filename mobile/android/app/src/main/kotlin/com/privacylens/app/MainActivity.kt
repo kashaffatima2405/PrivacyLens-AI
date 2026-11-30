@@ -43,5 +43,8 @@ class MainActivity : FlutterActivity() {
         // FlutterPlugin (not a pub package), so manual registration
         // is required.
         flutterEngine.plugins.add(AppScannerPlugin())
+        flutterEngine.plugins.add(ScannerPlugin())
+        // Phase 8: voice output (TTS) and voice commands (STT beta).
+        flutterEngine.plugins.add(VoicePlugin())
     }
 }

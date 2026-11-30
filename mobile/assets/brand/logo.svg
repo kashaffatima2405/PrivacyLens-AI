@@ -1,0 +1,32 @@
+<!-- PrivacyLens AI logo — original mark: shield + camera aperture + padlock.
+     Gradient: electric cyan #22A9EC -> neon turquoise #00F5D4 -> violet #9C4DFF.
+     Background: midnight #090E1B. Drawn as strokes so it scales cleanly. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22A9EC"/>
+      <stop offset="0.5" stop-color="#00F5D4"/>
+      <stop offset="1" stop-color="#9C4DFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#090E1B"/>
+  <g fill="none" stroke="url(#brand)" stroke-width="22" stroke-linejoin="round" stroke-linecap="round">
+    <!-- shield -->
+    <path d="M 200 190 L 420 150 L 604 150 L 824 190 L 824 430 L 700 660 L 512 830 L 324 660 L 200 430 Z"/>
+    <!-- aperture outer ring -->
+    <circle cx="512" cy="470" r="215"/>
+    <!-- aperture blades -->
+    <path d="M 660 330 L 560 420"/>
+    <path d="M 720 470 L 610 540"/>
+    <path d="M 640 640 L 520 580"/>
+    <path d="M 380 650 L 450 540"/>
+    <path d="M 310 480 L 420 430"/>
+    <path d="M 390 320 L 500 390"/>
+    <!-- inner lens -->
+    <circle cx="512" cy="470" r="90"/>
+    <!-- padlock -->
+    <path d="M 470 760 A 42 42 0 0 1 554 760"/>
+    <rect x="436" y="760" width="152" height="102" rx="16"/>
+    <circle cx="512" cy="806" r="12" fill="url(#brand)" stroke="none"/>
+  </g>
+</svg>

@@ -40,6 +40,56 @@ class PermissionResult {
   int get dangerousGrantedCount =>
       permissions.where((p) => p.isDangerous && p.granted).length;
 
+  /// Permissions that need the user's runtime approval (dangerous).
+  int get runtimeCount => permissions.where((p) => p.isDangerous).length;
+
+  /// Normal permissions, granted automatically by Android.
+  int get normalCount =>
+      permissions.where((p) => p.protectionLevel == 'normal').length;
+  int get normalGrantedCount =>
+      permissions
+          .where((p) => p.protectionLevel == 'normal' && p.granted)
+          .length;
+
+  /// Signature / system permissions, managed by Android itself.
+  /// These are only verifiable as "system-managed" from the
+  /// protection level Android reports — PrivacyLens cannot verify
+  /// how or when they were granted.
+  int get systemManagedCount =>
+      permissions
+          .where(
+            (p) =>
+                p.protectionLevel == 'signature' ||
+                p.protectionLevel == 'signatureOrSystem',
+          )
+          .length;
+  int get systemManagedGrantedCount =>
+      permissions
+          .where(
+            (p) =>
+                (p.protectionLevel == 'signature' ||
+                    p.protectionLevel == 'signatureOrSystem') &&
+                p.granted,
+          )
+          .length;
+
+  int get unknownProtectionCount =>
+      permissions.where((p) => p.protectionLevel == 'unknown').length;
+
+  /// Foreground-service capabilities, kept separate from actual
+  /// data access: they let an app keep running in the background
+  /// for a task, but do not by themselves grant microphone,
+  /// camera, or location access.
+  int get foregroundServiceCount =>
+      permissions.where((p) => p.isForegroundService).length;
+  int get foregroundServiceGrantedCount =>
+      permissions.where((p) => p.isForegroundService && p.granted).length;
+
+  /// Granted dangerous permissions that are actual runtime data
+  /// access (foreground-service capabilities excluded).
+  int get runtimeDataAccessGrantedCount =>
+      permissions.where((p) => p.isRuntimeDataAccess && p.granted).length;
+
   List<AppPermission> get grantedPermissions =>
       permissions.where((p) => p.granted).toList();
 

@@ -10,6 +10,9 @@ Every displayed status must reflect actual execution:
     fetch failed. Nothing is invented to fill the gap.
   - "partial": the document was fetched but truncated, or only part
     of it could be read (timeout, non-HTML, oversized response).
+  - "irrelevant": the document belongs to someone else (for
+    example Google's own platform policy found while checking a
+    non-Google app). It is never used as evidence.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-StepStatus = Literal["verified", "unverified", "unavailable", "partial"]
+StepStatus = Literal["verified", "unverified", "unavailable", "partial", "irrelevant"]
 
 _PACKAGE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$")
 
@@ -54,6 +57,11 @@ class DocumentResult(BaseModel):
     excerpt: str | None = None
     text_length: int = 0
     word_count: int = 0
+    # When this document was retrieved (UTC ISO-8601), so the
+    # report can show evidence provenance.
+    retrieved_at: str | None = None
+    # Structured extra data, e.g. the organised Data Safety fields.
+    data: dict | None = None
 
 
 class DiscoveryStep(BaseModel):

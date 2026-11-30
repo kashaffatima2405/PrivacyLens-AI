@@ -15,6 +15,12 @@
     <!-- Phase 2: needed to show new-app alerts on Android 13+.
          Requested at runtime from Settings; never assumed granted. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Phase 8: voice commands (beta) need the microphone, asked
+         at listen time only. Voice output (TTS) needs no permission.
+         Declaring it here does not grant it — Android asks the
+         user when listening starts, and the feature stays off
+         without it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Fallback visibility: launcher apps, even without QUERY_ALL_PACKAGES. -->
     <queries>

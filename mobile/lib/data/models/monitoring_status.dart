@@ -19,6 +19,9 @@ class MonitoringStatus {
     this.lastNotificationError,
     this.lastReceiverEvent,
     this.lastWorkRunIso,
+    this.channelId,
+    this.channelImportance,
+    this.headsUpAvailable,
   });
 
   factory MonitoringStatus.fromMap(Map<String, dynamic> map) {
@@ -36,6 +39,9 @@ class MonitoringStatus {
       lastNotificationError: map['lastNotificationError'] as String?,
       lastReceiverEvent: map['lastReceiverEvent'] as String?,
       lastWorkRunIso: map['lastWorkRunIso'] as String?,
+      channelId: map['channelId'] as String?,
+      channelImportance: map['channelImportance'] as int?,
+      headsUpAvailable: map['headsUpAvailable'] as bool?,
     );
   }
 
@@ -72,7 +78,33 @@ class MonitoringStatus {
   /// Last time the WorkManager periodic worker ran, if ever.
   final String? lastWorkRunIso;
 
+  /// Phase 4: the notification channel used for new-app alerts.
+  final String? channelId;
+
+  /// Android channel importance (4 = high, heads-up; 3 = default,
+  /// panel only; -1 = channel not created yet). Null on old data.
+  final int? channelImportance;
+
+  /// True when a heads-up banner can actually be shown right now.
+  /// Null on old data (treat as unknown, not as available).
+  final bool? headsUpAvailable;
+
   /// Monitoring is fully working only when it is enabled AND
   /// notifications can actually be shown.
   bool get canNotify => !notificationsPermissionNeeded || notificationsGranted;
+
+  /// Plain-language heads-up state for Settings guidance.
+  String get headsUpLabel {
+    // Old data (before Phase 4) has neither field — unknown,
+    // not "off".
+    if (headsUpAvailable == null && channelImportance == null) {
+      return 'Banner status unknown';
+    }
+    if (!notificationsGranted) return 'Notifications are off';
+    if (headsUpAvailable == true) return 'Banners on';
+    if (channelImportance != null && channelImportance! < 4) {
+      return 'Banners off — alerts only appear in the notification panel';
+    }
+    return 'Banner status unknown';
+  }
 }

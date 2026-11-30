@@ -1,6 +1,8 @@
 import '../../core/utils/app_filter.dart';
 import '../models/installed_app.dart';
+import '../models/notification_channel_state.dart';
 import '../models/permission_result.dart';
+import '../services/app_events_service.dart';
 import '../services/app_icon_cache.dart';
 import '../services/app_scanner_service.dart';
 import '../services/monitoring_service.dart';
@@ -20,16 +22,22 @@ class AppRepository {
     AppScannerService? service,
     MonitoringService? monitoringService,
     AppIconCache? iconCache,
+    AppEventsService? eventsService,
   }) : _service = service ?? AppScannerService(),
        _monitoring = monitoringService ?? MonitoringService(),
-       _iconCache = iconCache ?? AppIconCache(service: service);
+       _iconCache = iconCache ?? AppIconCache(service: service),
+       _events = eventsService ?? AppEventsService();
 
   final AppScannerService _service;
   final MonitoringService _monitoring;
   final AppIconCache _iconCache;
+  final AppEventsService _events;
 
   AppIconCache get iconCache => _iconCache;
   MonitoringService get monitoring => _monitoring;
+
+  /// Install / update / remove events from the native receiver.
+  Stream<AppEvent> get appEvents => _events.events;
 
   List<InstalledApp>? _cachedApps;
   DateTime? _cachedAt;
@@ -79,9 +87,22 @@ class AppRepository {
     return _service.openAppSettings(packageName);
   }
 
+  Future<bool> openUrl(String url) {
+    return _service.openUrl(url);
+  }
+
   // --- Monitoring (Phase 2) ---
 
   Future<MonitoringStatus> monitoringStatus() => _monitoring.getStatus();
+
+  Future<NotificationChannelState?> notificationChannelState() =>
+      _monitoring.notificationChannelState();
+
+  Future<bool> openNotificationSettings() =>
+      _monitoring.openNotificationSettings();
+
+  Future<void> recordScanDecision(String packageName) =>
+      _monitoring.recordScanDecision(packageName);
 
   Future<bool> setMonitoringEnabled(bool enabled) =>
       _monitoring.setMonitoringEnabled(enabled);

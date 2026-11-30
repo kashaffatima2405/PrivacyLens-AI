@@ -18,6 +18,7 @@ enum PermissionCategory {
   calendar,
   sensors,
   network,
+  foregroundService,
   other,
 }
 
@@ -46,6 +47,8 @@ extension PermissionCategoryInfo on PermissionCategory {
         return 'Body sensors';
       case PermissionCategory.network:
         return 'Internet & network';
+      case PermissionCategory.foregroundService:
+        return 'Foreground service';
       case PermissionCategory.other:
         return 'Other';
     }
@@ -75,6 +78,9 @@ extension PermissionCategoryInfo on PermissionCategory {
         return 'Read body data, such as heart rate, from sensors.';
       case PermissionCategory.network:
         return 'Connect to the internet and see network information.';
+      case PermissionCategory.foregroundService:
+        return 'Lets the app keep running in the background for a task. '
+            'This alone does not give it microphone, location, or camera access.';
       case PermissionCategory.other:
         return 'Other phone features. See Advanced details for the exact name.';
     }
@@ -104,6 +110,8 @@ extension PermissionCategoryInfo on PermissionCategory {
         return Icons.favorite_outlined;
       case PermissionCategory.network:
         return Icons.wifi_outlined;
+      case PermissionCategory.foregroundService:
+        return Icons.play_circle_outlined;
       case PermissionCategory.other:
         return Icons.settings_outlined;
     }
@@ -126,6 +134,7 @@ extension PermissionCategoryInfo on PermissionCategory {
         return true;
       case PermissionCategory.notifications:
       case PermissionCategory.network:
+      case PermissionCategory.foregroundService:
       case PermissionCategory.other:
         return false;
     }
@@ -138,6 +147,12 @@ extension PermissionCategoryInfo on PermissionCategory {
 /// any generic rule. Unknown names return [PermissionCategory.other].
 PermissionCategory categorizePermission(String permissionName) {
   final name = permissionName.toUpperCase();
+  // Foreground-service permissions are checked FIRST: a name like
+  // FOREGROUND_SERVICE_MICROPHONE contains "MICROPHONE", but it is
+  // a background-running capability, not microphone recording access.
+  if (name.contains('FOREGROUND_SERVICE')) {
+    return PermissionCategory.foregroundService;
+  }
   if (name.contains('CAMERA')) return PermissionCategory.camera;
   if (name.contains('RECORD_AUDIO') ||
       name.contains('MICROPHONE') ||

@@ -1,4 +1,14 @@
-# Monitoring — Part C (Phase 2, fixed in Phase 3)
+# Monitoring — Part C (Phase 2, fixed in Phase 3, heads-up in Phase 4)
+
+## Phase 4 — heads-up notifications
+
+Phase 3 notifications worked, but they only appeared in the notification panel, not immediately on the screen. The cause: the channel was created with IMPORTANCE_DEFAULT, and Android does not let an app raise a channel's importance afterwards — `createNotificationChannel()` silently keeps the existing importance.
+
+Fix (the only supported one): a NEW channel id, `privacylens_new_apps_high`, with IMPORTANCE_HIGH, plus `PRIORITY_HIGH` on the notification. The old channel is deleted once on first use. A HIGH channel makes Android show the notification as a heads-up banner while the user is using the phone, where Android settings permit.
+
+If the user lowers the new channel's importance in Android Settings, the app cannot raise it back. Settings > Alert banners shows the real state ("Banners on" / "Banners off — alerts only appear in the notification panel") and a button that opens the channel's Android settings. Diagnostics also shows the banner state.
+
+Deliberately NOT used: intrusive overlays (no SYSTEM_ALERT_WINDOW), accessibility misuse, or full-screen intents.
 
 ## Design
 

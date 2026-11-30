@@ -28,6 +28,36 @@ class AppConstants {
   static const String methodGetBackendUrl = 'getBackendUrl';
   static const String methodSetBackendUrl = 'setBackendUrl';
 
+  // Notifications + app events (Phase 4).
+  static const String eventChannelName = 'com.privacylens/app_events';
+  static const String methodGetNotificationChannelState =
+      'getNotificationChannelState';
+  static const String methodOpenNotificationSettings =
+      'openNotificationSettings';
+  static const String methodOpenUrl = 'openUrl';
+  static const String methodRecordScanDecision = 'recordScanDecision';
+  static const String methodHasScanDecision = 'hasScanDecision';
+  // Phase 5 scanner.
+  static const String methodPickImage = 'pickImage';
+  static const String methodPickPdf = 'pickPdf';
+  static const String methodExtractTextFromImage = 'extractTextFromImage';
+  static const String methodExtractTextFromPdf = 'extractTextFromPdf';
+  static const String methodGetScanHistory = 'getScanHistory';
+  static const String methodSaveScanHistoryItem = 'saveScanHistoryItem';
+  static const String methodClearScanHistory = 'clearScanHistory';
+
+  // Voice (Phase 8): TTS + speech recognition (beta) + small
+  // on-device preferences. Channel name must match VoicePlugin.kt.
+  static const String voiceChannelName = 'com.privacylens/voice';
+  static const String methodIsTtsAvailable = 'isTtsAvailable';
+  static const String methodIsLanguageAvailable = 'isLanguageAvailable';
+  static const String methodSpeak = 'speak';
+  static const String methodStopSpeaking = 'stopSpeaking';
+  static const String methodIsSttAvailable = 'isSttAvailable';
+  static const String methodListenOnce = 'listenOnce';
+  static const String methodGetPreference = 'getPreference';
+  static const String methodSetPreference = 'setPreference';
+
   static const String argPackageName = 'packageName';
   static const String argIncludeIcons = 'includeIcons';
   static const String argEnabled = 'enabled';
@@ -54,7 +84,12 @@ class AppConstants {
       'PrivacyLens compares the installed list with its last snapshot and '
       'alerts you about any app it missed. A notification still cannot '
       'appear while the app is force-stopped, because Android blocks that '
-      'until you open the app again — the resume check is what catches it then.';
+      'until you open the app again — the resume check is what catches it then. '
+      'Phase 4: alerts now use a high-importance channel, so they appear as '
+      'a banner on your screen while you use the phone, where Android allows '
+      'it. If you turned the banner off for this app in Android Settings, '
+      'PrivacyLens cannot turn it back on — open Settings > Notifications in '
+      'PrivacyLens to fix it.';
 
   static const String noMaliciousClaim =
       'Asking for a sensitive permission does not mean an app is unsafe or '

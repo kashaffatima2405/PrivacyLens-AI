@@ -3,7 +3,7 @@
 /// Statuses are the backend's own words — the UI must display them
 /// as they are, never upgrade "unverified" to "verified" or fill in
 /// an "unavailable" step with invented text.
-enum DiscoveryStatus { verified, unverified, unavailable, partial, unknown }
+enum DiscoveryStatus { verified, unverified, unavailable, partial, irrelevant, unknown }
 
 DiscoveryStatus discoveryStatusFrom(String? value) {
   switch (value) {
@@ -15,6 +15,8 @@ DiscoveryStatus discoveryStatusFrom(String? value) {
       return DiscoveryStatus.unavailable;
     case 'partial':
       return DiscoveryStatus.partial;
+    case 'irrelevant':
+      return DiscoveryStatus.irrelevant;
     default:
       return DiscoveryStatus.unknown;
   }
@@ -32,6 +34,8 @@ extension DiscoveryStatusLabel on DiscoveryStatus {
         return 'Not found';
       case DiscoveryStatus.partial:
         return 'Partly read';
+      case DiscoveryStatus.irrelevant:
+        return 'Not this app\'s document';
       case DiscoveryStatus.unknown:
         return 'Unknown';
     }
@@ -47,6 +51,8 @@ extension DiscoveryStatusLabel on DiscoveryStatus {
         return 'Could not be found automatically. That does not mean it does not exist.';
       case DiscoveryStatus.partial:
         return 'Only part of it could be read, so this may be incomplete.';
+      case DiscoveryStatus.irrelevant:
+        return 'This document belongs to someone else (for example a platform policy), so it is not used as evidence.';
       case DiscoveryStatus.unknown:
         return 'No clear result for this step.';
     }
@@ -62,9 +68,12 @@ class DiscoveryDocument {
     this.excerpt,
     this.textLength = 0,
     this.wordCount = 0,
+    this.retrievedAt,
+    this.data = const <String, dynamic>{},
   });
 
   factory DiscoveryDocument.fromMap(Map<String, dynamic> map) {
+    final rawData = map['data'];
     return DiscoveryDocument(
       status: discoveryStatusFrom(map['status'] as String?),
       detail: map['detail'] as String? ?? '',
@@ -73,6 +82,11 @@ class DiscoveryDocument {
       excerpt: map['excerpt'] as String?,
       textLength: map['text_length'] as int? ?? 0,
       wordCount: map['word_count'] as int? ?? 0,
+      retrievedAt: map['retrieved_at'] as String?,
+      data:
+          rawData is Map
+              ? rawData.map((k, v) => MapEntry(k.toString(), v))
+              : const <String, dynamic>{},
     );
   }
 
@@ -83,6 +97,34 @@ class DiscoveryDocument {
   final String? excerpt;
   final int textLength;
   final int wordCount;
+
+  /// When the backend retrieved this document (UTC ISO-8601).
+  final String? retrievedAt;
+
+  /// Structured extra data, e.g. the organised Data Safety fields.
+  final Map<String, dynamic> data;
+
+  /// Data Safety helpers (only meaningful on the data_safety doc).
+  List<String> get dataSafetyCategories {
+    final raw = data['categories'];
+    if (raw is List) return raw.map((e) => e.toString()).toList();
+    return const <String>[];
+  }
+
+  bool? get encryptionInTransit {
+    final value = data['encryption_in_transit'];
+    return value is bool ? value : null;
+  }
+
+  bool? get deletionSupported {
+    final value = data['deletion_supported'];
+    return value is bool ? value : null;
+  }
+
+  bool? get tracking {
+    final value = data['tracking'];
+    return value is bool ? value : null;
+  }
 }
 
 class DiscoveryStep {

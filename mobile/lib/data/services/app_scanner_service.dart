@@ -125,6 +125,22 @@ class AppScannerService {
     }
   }
 
+  /// Opens a URL in the browser (http/https only, enforced
+  /// natively). Used for privacy policy links.
+  Future<bool> openUrl(String url) async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        AppConstants.methodOpenUrl,
+        <String, dynamic>{'url': url},
+      );
+      return result ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Device facts used for the unsupported-device check.
   /// Returns e.g. {sdkInt: 36, manufacturer: "samsung", model: "SM-A065F"}.
   Future<Map<String, dynamic>> getDeviceInfo() async {

@@ -51,21 +51,29 @@ class NewAppReceiver : BroadcastReceiver() {
                     val pkg = intent.getStringExtra(NotificationHelper.EXTRA_PACKAGE)
                     if (pkg != null) NotificationHelper.cancel(context, pkg)
                 }
+                // The user made a decision (Not now). Record it so
+                // this app is never notified about or prompted for
+                // again, even if the notified set is reset.
+                val pkg = intent.getStringExtra(NotificationHelper.EXTRA_PACKAGE)
+                if (pkg != null) MonitoringManager.recordScanDecision(context, pkg)
                 return
             }
             Intent.ACTION_PACKAGE_ADDED -> {
                 if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
                 val packageName = intent.data?.schemeSpecificPart ?: return
                 MonitoringManager.handleInstalledPackage(context, packageName)
+                AppScannerPlugin.postAppEvent("added", packageName)
             }
             Intent.ACTION_PACKAGE_REPLACED -> {
                 val packageName = intent.data?.schemeSpecificPart ?: return
                 MonitoringManager.handleReplacedPackage(context, packageName)
+                AppScannerPlugin.postAppEvent("replaced", packageName)
             }
             Intent.ACTION_PACKAGE_REMOVED -> {
                 if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
                 val packageName = intent.data?.schemeSpecificPart ?: return
                 MonitoringManager.handleRemovedPackage(context, packageName)
+                AppScannerPlugin.postAppEvent("removed", packageName)
             }
         }
     }

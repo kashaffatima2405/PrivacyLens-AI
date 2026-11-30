@@ -18,10 +18,11 @@ Future<bool> showScanConsentDialog(
       return AlertDialog(
         backgroundColor: AppTheme.navySurface,
         title: Text('Check ${app.appName}?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             Text(
               app.packageName,
               style: const TextStyle(
@@ -44,12 +45,13 @@ Future<bool> showScanConsentDialog(
               style: TextStyle(fontSize: 16),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'You can change the app\u2019s permissions yourself afterwards, '
-              'in its Android settings.',
-              style: TextStyle(color: AppTheme.textMuted),
-            ),
-          ],
+              const Text(
+                'You can change the app\u2019s permissions yourself afterwards, '
+                'in its Android settings.',
+                style: TextStyle(color: AppTheme.textMuted),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(

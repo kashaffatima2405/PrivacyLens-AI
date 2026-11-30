@@ -3,20 +3,39 @@ import 'package:flutter/material.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/permission_categorizer.dart';
+import '../../core/utils/risk_scorer.dart';
 import '../../data/models/app_permission.dart';
 import '../../data/models/installed_app.dart';
 import '../../data/models/permission_result.dart';
 import '../../data/repositories/app_repository.dart';
+import '../screens/assessment_screen.dart';
+import 'xray_screen.dart';
 import '../screens/policy_discovery_screen.dart';
+import '../screens/risk_dashboard_screen.dart';
 import '../widgets/permission_tile.dart';
 import '../widgets/state_widgets.dart';
+import '../widgets/visual_widgets.dart';
 
-/// Permission inspection result, in plain language.
+/// Permission inspection result, rewritten for ordinary users
+/// (Phase 4 report redesign).
+///
 /// This screen is only reached after the user tapped "Check this app"
-/// in the consent dialog. It shows real PackageManager data, grouped
-/// into understandable categories. It is NOT a risk report and it
-/// never calls an app safe or unsafe — Gemini and policy comparison
-/// are not part of this release.
+/// in the consent dialog. It shows real PackageManager data:
+/// - Total requested, currently granted, and not granted.
+/// - Permissions that need the user's runtime approval (dangerous).
+/// - Normal permissions, granted automatically by Android.
+/// - System-managed permissions (signature), where verifiable.
+/// - Sensitive permissions currently granted.
+///
+/// It never claims the user personally granted a permission:
+/// Android reports only that a permission is currently granted.
+/// PrivacyLens cannot verify who turned it on, or when — that is
+/// stated on the screen.
+///
+/// Permissions are grouped by human-readable category by default;
+/// exact Android permission names are inside Advanced details.
+/// The privacy report (score + dashboard) and the full AI
+/// assessment are one tap away.
 class PermissionDetailScreen extends StatefulWidget {
   const PermissionDetailScreen({
     super.key,
@@ -99,6 +118,38 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
     }
   }
 
+  void _openReport() {
+    final result = _result;
+    if (result == null) return;
+    // Local score, permissions only (no policy yet — the full
+    // assessment compares with the policy). Missing evidence is
+    // shown as unknown, never as safe.
+    final score = scorePermissions(result.permissions);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder:
+            (_) => RiskDashboardScreen(
+              app: widget.app,
+              permissions: result,
+              score: score,
+              repository: widget.repository,
+            ),
+      ),
+    );
+  }
+
+  void _openAssessment() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder:
+            (_) => AssessmentScreen(
+              app: widget.app,
+              repository: widget.repository,
+            ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -159,42 +210,167 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  // Visual summary: four numbers, no paragraph.
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StatCard(
+                          label: 'Total asked for',
+                          value: '${result.totalCount}',
+                          icon: Icons.list_alt_outlined,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: StatCard(
+                          label: 'Currently allowed',
+                          value: '${result.grantedCount}',
+                          icon: Icons.check_circle_outline,
+                          color: AppTheme.tealBright,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StatCard(
+                          label: 'Not allowed',
+                          value: '${result.deniedCount}',
+                          icon: Icons.block_outlined,
+                          color: AppTheme.textMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: StatCard(
+                          label: 'Sensitive allowed',
+                          value: '${result.dangerousGrantedCount}',
+                          icon: Icons.warning_amber_outlined,
+                          color:
+                              result.dangerousGrantedCount > 0
+                                  ? AppTheme.warning
+                                  : AppTheme.success,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      _summaryChip(
-                        '${result.totalCount} total permissions',
-                        AppTheme.tealBright,
+                      Chip(
+                        label: Text(
+                          '${result.runtimeCount} need your approval',
+                        ),
                       ),
-                      _summaryChip(
-                        '${result.grantedCount} permissions granted',
-                        AppTheme.success,
+                      Chip(
+                        label: Text(
+                          '${result.normalGrantedCount} auto-allowed by Android',
+                        ),
                       ),
-                      _summaryChip(
-                        '${result.deniedCount} permissions not granted',
-                        AppTheme.textMuted,
+                      Chip(
+                        label: Text(
+                          '${result.systemManagedGrantedCount} managed by Android',
+                        ),
                       ),
-                      _summaryChip(
-                        '${result.dangerousGrantedCount} sensitive permissions granted',
-                        result.dangerousGrantedCount > 0
-                            ? AppTheme.warning
-                            : AppTheme.success,
-                      ),
+                      if (result.foregroundServiceCount > 0)
+                        Chip(
+                          label: Text(
+                            '${result.foregroundServiceGrantedCount} foreground-service',
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    '“Sensitive permissions” are the ones that can access '
-                    'private things, like your camera, location, or contacts. '
-                    'A sensitive permission can be granted or not granted — '
-                    'the numbers above can overlap. Asking for one does not '
-                    'mean an app is unsafe. Many useful apps need them to work.',
-                    style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+                  ExpansionTile(
+                    title: const Text(
+                      'What do these numbers mean?',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '“Currently allowed” means Android says this permission is on right now. PrivacyLens cannot tell whether you, the app, or Android turned it on, or when — so it never says you personally allowed it.',
+                              style: TextStyle(
+                                color: AppTheme.textMuted,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (result.foregroundServiceCount > 0) ...[
+                              const SizedBox(height: 8),
+                              const Text(
+                                '“Foreground-service capabilities” let the app keep running in the background for a task. They do not by themselves give it microphone, camera, or location access — a microphone or location permission is only real access when it appears as a separate runtime permission above.',
+                                style: TextStyle(
+                                  color: AppTheme.textMuted,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            const Text(
+                              '“Sensitive permissions” are the ones that can access private things, like your camera, location, or contacts. A sensitive permission can be allowed or not allowed. Asking for one does not mean an app is unsafe — many useful apps need them to work.',
+                              style: TextStyle(
+                                color: AppTheme.textMuted,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ElevatedButton.icon(
+                onPressed: _openReport,
+                icon: const Icon(Icons.shield_outlined),
+                label: const Text('View privacy report'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder:
+                          (_) => XRayScreen(
+                            app: widget.app,
+                            permissions: result.sortedForDisplay,
+                            repository: widget.repository,
+                          ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.phone_android_outlined),
+                label: const Text('Privacy X-Ray'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _openAssessment,
+                icon: const Icon(Icons.psychology_outlined),
+                label: const Text('Run full AI assessment'),
+              ),
+              const Text(
+                'The full assessment checks the privacy policy and uses '
+                'Gemini AI. It asks your permission first.',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+                textAlign: TextAlign.center,
+              ),
+            ],
           ),
         ),
         ...grouped.entries.map(
@@ -228,7 +404,7 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
                             ),
                           ),
                           subtitle: Text(
-                            '${p.protectionLevel} · ${p.granted ? 'granted' : 'not granted'}',
+                            '${p.protectionLevel} · ${p.granted ? 'currently allowed' : 'not allowed'}',
                             style: const TextStyle(
                               color: AppTheme.textMuted,
                               fontSize: 12,
@@ -324,21 +500,6 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _summaryChip(String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(color: color, fontWeight: FontWeight.w600),
       ),
     );
   }

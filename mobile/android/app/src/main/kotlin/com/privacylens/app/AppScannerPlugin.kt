@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
@@ -60,19 +61,58 @@ class AppScannerPlugin :
     private lateinit var context: Context
     private var activity: Activity? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var eventChannel: EventChannel? = null
 
     companion object {
         private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1001
+
+        // EventChannel sink for install/remove events, set by Dart
+        // when it starts listening. The dynamic receiver posts here
+        // so the Flutter app list can refresh immediately, without
+        // polling. Null when nobody is listening — events are then
+        // simply not delivered (the resume check is the fallback).
+        @Volatile
+        private var eventSink: EventChannel.EventSink? = null
+
+        /** Called by NewAppReceiver on the main thread's receiver path. */
+        fun postAppEvent(action: String, packageName: String) {
+            val sink = eventSink ?: return
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    sink.success(
+                        mapOf<String, Any?>(
+                            "action" to action,
+                            "packageName" to packageName,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.privacylens/app_scanner")
         channel.setMethodCallHandler(this)
+        eventChannel = EventChannel(binding.binaryMessenger, "com.privacylens/app_events")
+        eventChannel?.setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    eventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    eventSink = null
+                }
+            },
+        )
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        eventChannel?.setStreamHandler(null)
+        eventChannel = null
+        eventSink = null
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
@@ -191,6 +231,43 @@ class AppScannerPlugin :
                     result.success(BackendSettings.setBackendUrl(context, url.trim()))
                 }
             }
+            "getNotificationChannelState" -> {
+                result.success(
+                    mapOf<String, Any?>(
+                        "notificationsGranted" to NotificationHelper.areNotificationsEnabled(context),
+                        "channelId" to NotificationHelper.HIGH_CHANNEL_ID,
+                        "channelImportance" to NotificationHelper.channelImportance(context),
+                        "headsUpAvailable" to NotificationHelper.headsUpAvailable(context),
+                    ),
+                )
+            }
+            "openNotificationSettings" -> {
+                result.success(NotificationHelper.openNotificationSettings(context))
+            }
+            "openUrl" -> {
+                val url = call.argument<String>("url")
+                if (url.isNullOrBlank()) {
+                    result.error("INVALID_ARGUMENT", "url is required.", null)
+                } else {
+                    result.success(openUrl(url.trim()))
+                }
+            }
+            "recordScanDecision" -> {
+                val packageName = call.argument<String>("packageName")
+                if (packageName.isNullOrBlank()) {
+                    result.error("INVALID_ARGUMENT", "packageName is required.", null)
+                } else {
+                    MonitoringManager.recordScanDecision(context, packageName)
+                    result.success(true)
+                }
+            }
+            "hasScanDecision" -> {
+                val packageName = call.argument<String>("packageName")
+                result.success(
+                    packageName != null &&
+                        MonitoringManager.hasScanDecision(context, packageName),
+                )
+            }
             else -> result.notImplemented()
         }
     }
@@ -235,6 +312,21 @@ class AppScannerPlugin :
         return try {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Opens a URL in the browser. Only http/https URLs are opened. */
+    private fun openUrl(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.scheme != "http" && uri.scheme != "https") return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

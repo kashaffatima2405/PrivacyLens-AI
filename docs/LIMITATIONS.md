@@ -1,4 +1,4 @@
-# Limitations & unresolved issues — Phase 3
+# Limitations & unresolved issues — Phase 8
 
 ## 1. Android package visibility (the big one)
 
@@ -22,18 +22,13 @@ Consequences:
 - If Play Store submission is ever required, expect to justify the
   permission or redesign around `<queries>` + user-picked apps.
 
-## 2. What Phase 3 does NOT do
+## 2. What the final build does NOT do
 
-- No Gemini AI, no risk score, no risk report.
-- No privacy-policy or Terms discovery or comparison.
-- No live screen capture, no OCR.
-- No manual PDF / URL / text scan.
-- No scan history, no database, no backend call from the app.
-- The permission screen shows what Android reports, grouped in
-  plain language. It does NOT judge whether a permission is
-  justified — that needs the policy comparison in a later phase.
-- It does not call an app safe or unsafe. Asking for a sensitive
-  permission is not, by itself, evidence of wrongdoing.
+- **No live screen capture (MediaProjection).** It needs a foreground service and explicit system consent and could not be made reliable in this version. The Scanner tab shows a card saying it is not available, and screenshots are the supported path. Nothing pretends to record the screen.
+- **No Play Store listing.** `QUERY_ALL_PACKAGES` needs a Permissions Declaration Form and review takes days. Deployment is a sideloaded APK.
+- **No scan history sync, no database, no backend call from the app** beyond one selected app or one reviewed document, always after consent.
+- The permission screen shows what Android reports, grouped in plain language. It does NOT judge whether a permission is justified — that needs the policy comparison, which is in the assessment.
+- It does not call an app safe or unsafe. Asking for a sensitive permission is not, by itself, evidence of wrongdoing.
 
 ## 3. Permission data limits
 
@@ -123,3 +118,129 @@ Consequences:
   phone itself. For policy checks the backend must run with
   `--host 0.0.0.0` and the phone must use the laptop's Wi-Fi address
   in Settings > Backend.
+
+
+## Phase 4 limitations
+
+- **Heads-up banners:** need the HIGH channel AND the user's
+  Android settings to allow banners. If the user turned banners
+  off for the channel, PrivacyLens cannot turn them back on.
+  The old DEFAULT channel is deleted once; a user who had
+  customised the old channel loses those settings.
+- **Automatic refresh:** events arrive only while the app process
+  is alive. When the app was closed, the resume snapshot check
+  is the catch-up — the list refreshes when the app is opened,
+  not while it is closed.
+- **Gemini:** needs a key in backend/.env and internet access.
+  Without a key, or when Gemini is rate-limited / times out,
+  the assessment returns the local analysis only. A live Gemini
+  reply was NOT tested here (no key on this machine).
+- **Score:** the 0-100 score is deterministic exposure, not a
+  probability of hacking or theft. Policy-explains matching is
+  keyword-based on the retrieved text, so a policy that explains
+  a purpose in unusual words may be marked unexplained (red).
+- **Kotlin compilation / APK build:** NOT run here (no Android
+  SDK on this machine). The Kotlin was checked by reading and by
+  static method-name checks, not by compiling.
+
+## Final-cycle limitations (Phase 4 corrections, 5, 6, 7)
+
+- **Kotlin compilation / APK build: still NOT run here.** The new
+  `ScannerPlugin.kt` (ML Kit OCR, PdfRenderer, system picker),
+  the `MonitoringManager.kt` reinstall fix, and the ML Kit Gradle
+  dependency are uncompiled on this machine. Build on the laptop
+  first — `docs/FINAL_TESTING_CHECKLIST.md` section 8.
+- **Snapchat discovery fix: not verified live.** The ranking,
+  platform-rejection, and verification logic is covered by 84
+  backend tests, but no live Play Store fetch was run from this
+  machine. Verify on the phone with the checklist (section 4).
+- **inDrive permission numbers: not verified live.** The
+  foreground-service distinction and the score-2 regression case
+  are pinned in tests; the device numbers (52/36/16, score 2)
+  must be confirmed on the phone (checklist section 2).
+- **Heads-up + auto-refresh + scanner: not run on a device here.**
+  The notification reinstall fix, the 12-stage workflow, and the
+  scanner flows are covered by Flutter tests, not by a device run.
+- **Data Safety is only partly readable** from the static Play
+  page (Google loads it with JavaScript). The app reports partial
+  availability honestly and labels the data as developer-declared.
+- **Gemini data handling:** anything sent to Gemini is processed
+  by Google under Google's terms. PrivacyLens does not promise
+  absolute confidentiality for cloud AI analysis — see
+  `docs/SECURITY_AND_PRIVACY.md`. Local analysis is always
+  available instead.
+- **Deployment: prepared, not performed.** The Dockerfile and
+  deployment guide exist; no image was built, no host account was
+  used, and no public URL exists.
+- **Rate limiting is in-memory and per-process.** It protects one
+  backend instance. If the backend is ever run behind multiple
+  replicas, use a shared store (e.g. Redis) instead.
+
+## Phase 8 limitations
+
+- **Kotlin compilation / APK build: still NOT run here.** The new
+  `VoicePlugin.kt` (TTS + speech recognition + preferences), the
+  `RECORD_AUDIO` manifest permission, and the MainActivity
+  registration are uncompiled on this machine — same as the Phase 7
+  Kotlin changes. Build on the laptop first
+  (`docs/FINAL_TESTING_CHECKLIST.md` section 8).
+- **Voice output: not tested on a device here.** The TTS bridge,
+  the concise summaries, and the Urdu/Roman-Urdu fallback are
+  covered by 29 new Flutter tests, but no phone has spoken them
+  yet. On the phone, Urdu TTS needs an installed Urdu voice
+  (Google Text-to-Speech voice data); without it the app falls
+  back to Roman Urdu with the English voice and says so.
+  Checklist section 10 covers the device checks.
+- **Voice commands: beta, not tested on a device here.** The
+  parser is fully tested in Dart, but the Android
+  SpeechRecognizer path needs the Google app / recognition
+  service and microphone permission on the phone. If either is
+  missing, the mic sheet says so honestly. The feature is off
+  by default (Settings > Language & voice).
+- **Gemini in Urdu: not verified live.** The backend accepts a
+  `language` field and the prompt instruction is tested, but no
+  live Gemini call in Urdu was made from this machine.
+- **Insights: local history only.** The tab shows only apps
+  scanned in this build (history is recorded from Phase 8
+  assessments onward). Apps scanned in earlier phases are not
+  backfilled — the tab starts empty and fills as you scan.
+
+## Premium Edition limitations
+
+- **Kotlin compilation / APK build: still NOT run here.** The new
+  `VoicePlugin.kt` methods (`speakAndWait`, `setSpeechRate`,
+  `openTtsSettings`, `saveImage`), the launcher/adaptive/splash/
+  notification drawables, and the `RECORD_AUDIO` permission are
+  uncompiled on this machine — same as the Phase 7/8 Kotlin
+  changes. Build on the laptop first
+  (`docs/FINAL_TESTING_CHECKLIST.md` section 11).
+- **Reference images: not received.** The brief said six visual
+  reference images were attached; the chat carried no image files
+  for this edition, so the design follows the brief's detailed
+  written specification (colours, tokens, layout, tagline) and
+  the logo was drawn from that description. If the images arrive
+  later, compare the built screens against them before calling
+  the design final.
+- **Radar, X-Ray, Passport, Transformation, Lens panel, voice
+  player: not run on a device here.** Layout, band math, status
+  mapping, before/after comparison, and the voice rules are
+  covered by 34 new Flutter tests, but no phone has rendered
+  them yet. Checklist section 11 covers the device checks.
+- **Urdu voice quality: not judged by ear here.** On-device
+  `ur-PK` TTS and the Roman-Urdu fallback are implemented and
+  tested in Dart, but no Urdu speech has been heard from a
+  phone. Do not claim native-quality Urdu until the checklist
+  §11 listening check is done. Cloud neural TTS was evaluated
+  in writing only and NOT integrated — see `docs/URDU_VOICE.md`.
+- **Light lavender theme: not checked on a device.** The theme
+  exists and the app compiles with it; contrast and readability
+  on the phone are unverified.
+- **Passport export: uncompiled path.** The PNG render +
+  review-dialog + MediaStore save flow is Dart-tested only in
+  outline (the render path needs the Kotlin `saveImage` method,
+  which is uncompiled here). Do not present an exported passport
+  as verified until the checklist §11 export check passes.
+- **Voice commands: still beta.** Named-app resolution is tested
+  in Dart, but the on-device SpeechRecognizer path, the chooser
+  for multiple matches, and the mic permission flow need the
+  phone. The feature stays off by default.

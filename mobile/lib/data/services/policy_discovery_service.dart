@@ -32,18 +32,38 @@ class PolicyDiscoveryService {
   final MethodChannel _channel;
   final DiscoveryFetcher _fetcher;
 
+  /// Production backend URL baked in at build time, e.g.
+  /// flutter build apk --release
+  ///   --dart-define=PRIVACYLENS_BACKEND_URL=https://your-backend.example.com
+  /// Empty in local development builds. Never hardcode a private
+  /// network address here.
+  static const String productionBackendUrl = String.fromEnvironment(
+    'PRIVACYLENS_BACKEND_URL',
+  );
+
   Future<String> backendUrl() async {
     try {
       final url = await _channel.invokeMethod<String>(
         AppConstants.methodGetBackendUrl,
       );
-      return url?.isNotEmpty == true ? url! : 'http://127.0.0.1:8000';
+      if (url?.isNotEmpty == true) {
+        // A URL the user saved in Settings always wins. When the
+        // stored value is still the local default and a production
+        // URL was baked into the build, use the production URL.
+        if (url != 'http://127.0.0.1:8000' ||
+            productionBackendUrl.isEmpty) {
+          return url!;
+        }
+        return productionBackendUrl;
+      }
     } on PlatformException {
       // Fall through to the default.
     } on MissingPluginException {
       // Fall through to the default.
     }
-    return 'http://127.0.0.1:8000';
+    return productionBackendUrl.isNotEmpty
+        ? productionBackendUrl
+        : 'http://127.0.0.1:8000';
   }
 
   /// Stores a new backend URL. Returns the stored URL, or null if

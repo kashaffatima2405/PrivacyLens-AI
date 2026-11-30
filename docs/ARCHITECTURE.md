@@ -1,4 +1,12 @@
-# Architecture — Phase 3
+# Architecture — Final (Phase 7)
+
+> Phase 8 update: voice output and voice commands run through a third native bridge, `VoicePlugin.kt` (channel `com.privacylens/voice`), which owns Android TextToSpeech, SpeechRecognizer (beta), and the small on-device preferences store (`privacylens_prefs`: explanation language, voice toggles, app scan history JSON). No new Dart dependencies were added. The Insights tab reads the local scan history only.
+
+Phase 7 update: the Scanner tab and its Kotlin bridge (`ScannerPlugin.kt`,
+> channel `com.privacylens/scanner`, ML Kit OCR, PdfRenderer) and the
+> document-analysis backend (`backend/app/documents/`, `POST /analyze-document`)
+> are added to the layers below. The 8-stage workflow from Phase 4 is now
+> 12 stages — see `docs/AGENTIC_WORKFLOW.md`.
 
 ## Layers
 
@@ -91,11 +99,11 @@ Dart converts every one to a typed `AppScannerException`.
 
 `backend/app/main.py` — FastAPI: `GET /`, `GET /health`, `POST /discover`. `config.py` reads
 only `PRIVACYLENS_HOST` / `PRIVACYLENS_PORT` from the environment.
-No secrets, no database, no auth in Phase 3. Discovery is stateless.
+No secrets, no database, no auth in Phase 4. Discovery and assessment are stateless. Gemini's key lives only in the backend environment (GEMINI_API_KEY); the backend reports "configured" / "not configured" in /health and never returns the key.
 
 ## What changes in a later phase (not built now)
 
 - Backend: add `google-genai` (official SDK), policy fetcher/parser,
   permission-to-data mapping, risk engine, `POST /analyze`.
-- App: add a report screen and local scan history (SQLite) — only after Phase 3 is
+- App: add local scan history (SQLite) — only after Phase 4 is
   verified on the real phone.

@@ -41,6 +41,15 @@ class AppPermission {
   /// can access private user data at runtime.
   bool get isDangerous => protectionLevel == 'dangerous';
 
+  /// True for FOREGROUND_SERVICE_* permissions. These let an app
+  /// keep running in the background for a task — they do not by
+  /// themselves grant microphone, camera, or location access.
+  bool get isForegroundService => name.toUpperCase().contains('FOREGROUND_SERVICE');
+
+  /// Actual runtime data access: a dangerous permission that is not
+  /// a foreground-service capability.
+  bool get isRuntimeDataAccess => isDangerous && !isForegroundService;
+
   final String? label;
   final String? description;
   final String? group;

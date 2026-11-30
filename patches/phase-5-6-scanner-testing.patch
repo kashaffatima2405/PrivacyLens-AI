@@ -1,0 +1,2963 @@
+diff --git a/backend/tests/test_assessment.py b/backend/tests/test_assessment.py
+index 40e2cb3..cac4f2d 100644
+--- a/backend/tests/test_assessment.py
++++ b/backend/tests/test_assessment.py
+@@ -75,7 +75,24 @@ def test_assess_local_only_when_no_ai_consent():
+     assert data["summary"]
+ 
+ 
++def _stub_verify(fetched_text):
++    """Test stub for server-side verification: the document is
++    confirmed as the fetched text says. In production the default
++    verifier re-fetches the source URL."""
++
++    def verify(doc, *, app_name, developer_name, package_name):
++        return ("verified", "Verified (test stub).", fetched_text)
++
++    return verify
++
++
+ def test_assess_with_policy_explaining_location():
++    # Service-level: the backend re-verifies the document
++    # server-side (stubbed here); the client-supplied status alone
++    # is not trusted.
++    service = AssessmentService(verify_fn=_stub_verify(
++        "We collect your location to show nearby places."
++    ))
+     body = _body(
+         policy={
+             "status": "verified",
+@@ -83,15 +100,18 @@ def test_assess_with_policy_explaining_location():
+             "text": "We collect your location to show nearby places.",
+         }
+     )
+-    response = client.post("/assess", json=body)
+-    assert response.status_code == 200
+-    data = response.json()
+-    location = [i for i in data["items"] if i["category"] == "location"][0]
+-    assert location["section"] == "orange"
+-    assert location["policyExplains"] is True
++    result = service.assess(AssessRequest(**body))
++    location = [i for i in result.items if i.category == "location"][0]
++    assert location.section == "orange"
++    assert location.policyExplains is True
++    assert result.policy_status == "verified"
++    assert result.evidence_confidence in ("medium", "high")
+ 
+ 
+ def test_assess_with_silent_policy_is_red():
++    service = AssessmentService(verify_fn=_stub_verify(
++        "We collect your name and email address only."
++    ))
+     body = _body(
+         policy={
+             "status": "verified",
+@@ -99,14 +119,12 @@ def test_assess_with_silent_policy_is_red():
+             "text": "We collect your name and email address only.",
+         }
+     )
+-    response = client.post("/assess", json=body)
+-    assert response.status_code == 200
+-    data = response.json()
+-    location = [i for i in data["items"] if i["category"] == "location"][0]
+-    assert location["section"] == "red"
++    result = service.assess(AssessRequest(**body))
++    location = [i for i in result.items if i.category == "location"][0]
++    assert location.section == "red"
+     assert any(
+-        f["kind"] == "confirmed" and "location" in f["title"].lower()
+-        for f in data["findings"]
++        f.kind == "confirmed" and "location" in f.title.lower()
++        for f in result.findings
+     )
+ 
+ 
+diff --git a/c/backend/tests/test_discovery_ranking.py b/backend/tests/test_discovery_ranking.py
+new file mode 100644
+index 0000000..ebccb16
+--- /dev/null
++++ b/backend/tests/test_discovery_ranking.py
+@@ -0,0 +1,180 @@
++"""Regression tests for the Phase 4-corrections discovery bug.
++
++The Snapchat case: the Play Store listing correctly linked to
++Snapchat, but the old first-match find_link() returned
++https://policies.google.com/privacy — Google's own platform
++policy — as Snapchat's policy. The discovery algorithm must rank
++candidates, reject platform documents for unrelated apps, and
++continue with the next candidate when one fails verification.
++"""
++
++from app.discovery.discovery import DiscoveryService
++from app.discovery.models import DiscoverRequest
++from app.discovery.parser import extract_developer_info, rank_links
++from app.discovery.safe_fetch import FetchResult
++
++# A Play listing for Snapchat: the first privacy link is Google's
++# own platform policy (footer/navigation), the real one is the
++# developer's link further down.
++SNAPCHAT_LISTING = """
++<html><head><title>Snapchat - Apps on Google Play</title></head>
++<body>
++<p>Snapchat by Snap Inc. Share the moment.</p>
++<a href="https://policies.google.com/privacy">Privacy Policy</a>
++<a href="https://policies.google.com/terms?hl=en-US">Terms of Service</a>
++<a href="https://snapchat.com/privacy/privacy-policy">Privacy Policy</a>
++<a href="https://snapchat.com/safety">Safety</a>
++<a href="https://play.google.com/store/apps/dev?id=7072809780653183518">Snap Inc.</a>
++<a href="https://www.snapchat.com/">Visit website</a>
++</body></html>
++"""
++
++SNAP_POLICY = """
++<html><head><title>Snapchat Privacy Policy</title></head>
++<body><p>Snapchat Privacy Policy. Snap Inc. collects your location
++and camera photos to provide the service. We collect your contacts
++to find friends.</p></body></html>
++"""
++
++GOOGLE_LISTING = """
++<html><head><title>Google Maps - Apps on Google Play</title></head>
++<body>
++<p>Google Maps by Google LLC. Navigate your world.</p>
++<a href="https://policies.google.com/privacy">Privacy Policy</a>
++<a href="https://policies.google.com/terms">Terms of Service</a>
++<a href="https://play.google.com/store/apps/dev?id=5700313618786177705">Google LLC</a>
++<a href="https://maps.google.com/">Visit website</a>
++</body></html>
++"""
++
++GOOGLE_POLICY = """
++<html><head><title>Google Privacy Policy</title></head>
++<body><p>Google Privacy Policy. Google LLC collects location data
++to provide Google Maps.</p></body></html>
++"""
++
++
++def _snap_fetch(url: str) -> FetchResult:
++    if "play.google.com" in url:
++        return FetchResult(ok=True, url=url, final_url=url, text=SNAPCHAT_LISTING)
++    if url == "https://snapchat.com/privacy/privacy-policy":
++        return FetchResult(ok=True, url=url, final_url=url, text=SNAP_POLICY)
++    if url == "https://policies.google.com/privacy":
++        return FetchResult(
++            ok=True, url=url, final_url=url,
++            text="<html><body><p>Google Privacy Policy. Google collects data.</p></body></html>",
++        )
++    return FetchResult(ok=False, url=url, reason="Not found (fake).")
++
++
++def _google_fetch(url: str) -> FetchResult:
++    if "play.google.com" in url:
++        return FetchResult(ok=True, url=url, final_url=url, text=GOOGLE_LISTING)
++    if url == "https://policies.google.com/privacy":
++        return FetchResult(ok=True, url=url, final_url=url, text=GOOGLE_POLICY)
++    return FetchResult(ok=False, url=url, reason="Not found (fake).")
++
++
++def test_platform_link_is_ranked_last_for_unrelated_app():
++    from app.discovery.parser import extract_links
++
++    links = extract_links(SNAPCHAT_LISTING, "https://play.google.com/store/apps/details?id=com.snapchat.android")
++    ranked = rank_links(links, ["privacy policy", "privacy", "privacypolicy"], package_name="com.snapchat.android")
++    assert ranked
++    # The developer's own policy link ranks first; Google's platform
++    # link ranks last with a negative score.
++    assert ranked[0]["url"] == "https://snapchat.com/privacy/privacy-policy"
++    platform = [c for c in ranked if c["url"] == "https://policies.google.com/privacy"][0]
++    assert int(platform["score"]) < 0
++
++
++def test_snapchat_discovery_uses_developer_policy_not_google_platform():
++    service = DiscoveryService(fetcher=_snap_fetch)
++    result = service.discover(DiscoverRequest(
++        package_name="com.snapchat.android",
++        app_name="Snapchat",
++        consent=True,
++    ))
++    assert result.privacy_policy.status == "verified"
++    assert result.privacy_policy.source_url == "https://snapchat.com/privacy/privacy-policy"
++    assert "policies.google.com" not in (result.privacy_policy.source_url or "")
++    assert "Snap Inc" in (result.privacy_policy.excerpt or "")
++    assert result.developer_name == "Snap Inc."
++    assert result.developer_website == "https://www.snapchat.com/"
++
++
++def test_google_app_may_use_google_hosted_policy():
++    service = DiscoveryService(fetcher=_google_fetch)
++    result = service.discover(DiscoverRequest(
++        package_name="com.google.android.apps.maps",
++        app_name="Google Maps",
++        developer_name="Google LLC",
++        consent=True,
++    ))
++    assert result.privacy_policy.status == "verified"
++    assert result.privacy_policy.source_url == "https://policies.google.com/privacy"
++
++
++def test_search_continues_after_first_candidate_fails_verification():
++    # The first candidate loads but is unrelated (no app/dev mention
++    # and a different host); the second candidate verifies.
++    listing = """
++    <html><head><title>Test App - Apps on Google Play</title></head>
++    <body><p>Test App by Example Dev.</p>
++    <a href="https://ads.example.com/privacy">Privacy Policy</a>
++    <a href="https://example.com/privacy">Privacy Policy</a>
++    </body></html>
++    """
++
++    def fetch(url: str) -> FetchResult:
++        if "play.google.com" in url:
++            return FetchResult(ok=True, url=url, final_url=url, text=listing)
++        if url == "https://ads.example.com/privacy":
++            return FetchResult(ok=True, url=url, final_url=url,
++                               text="<html><body><p>Ad network policy. We collect ad identifiers.</p></body></html>")
++        if url == "https://example.com/privacy":
++            return FetchResult(ok=True, url=url, final_url=url,
++                               text="<html><body><p>Privacy Policy for Test App by Example Dev.</p></body></html>")
++        return FetchResult(ok=False, url=url, reason="Not found (fake).")
++
++    service = DiscoveryService(fetcher=fetch)
++    result = service.discover(DiscoverRequest(
++        package_name="com.example.testapp", app_name="Test App", consent=True,
++    ))
++    assert result.privacy_policy.status == "verified"
++    assert result.privacy_policy.source_url == "https://example.com/privacy"
++
++
++def test_developer_info_extracted_from_listing():
++    info = extract_developer_info(
++        SNAPCHAT_LISTING, "https://play.google.com/store/apps/details?id=com.snapchat.android"
++    )
++    assert info["developer_name"] == "Snap Inc."
++    assert info["website_url"] == "https://www.snapchat.com/"
++    assert info["developer_page_url"] is not None
++
++
++def test_data_safety_is_organised_not_a_snippet():
++    from app.discovery.parser import extract_data_safety
++
++    listing_text = (
++        "About this app. Data safety. This app may collect Location "
++        "data. Data is encrypted in transit. You can request that data "
++        "be deleted. This app may share Personal info with third parties."
++    )
++    info = extract_data_safety(listing_text)
++    assert info["found"] is True
++    assert "Location" in info["categories"]
++    assert info["encryption_in_transit"] is True
++    assert info["deletion_supported"] is True
++    assert "developer-declared" in info["note"]
++    assert info["data_collected"]
++    assert info["data_shared"]
++
++
++def test_data_safety_unavailable_when_section_absent():
++    from app.discovery.parser import extract_data_safety
++
++    info = extract_data_safety("About this app. A useful app.")
++    assert info["found"] is False
++    assert info["encryption_in_transit"] is None
+diff --git a/c/backend/tests/test_document_analysis.py b/backend/tests/test_document_analysis.py
+new file mode 100644
+index 0000000..39ef694
+--- /dev/null
++++ b/backend/tests/test_document_analysis.py
+@@ -0,0 +1,173 @@
++"""Tests for the Phase 5 document scanner backend (POST
++/analyze-document) and the Phase 6 Gemini client corrections.
++
++Covers: consent enforcement, the 20,000-character size limit,
++local keyword findings (including suspicious credential requests),
++AI-disabled fallback, truncated / malformed Gemini replies, and
++bounded retries (transient errors retried once, auth errors never).
++"""
++
++import json
++
++import pytest
++from fastapi.testclient import TestClient
++
++from app.ai.gemini_client import GeminiClient, GeminiUnavailable, _salvage_json
++from app.documents.models import AnalyzeDocumentRequest
++from app.documents.service import DocumentService
++from app.main import app
++
++client = TestClient(app)
++
++
++def _request(**kw):
++    body = {
++        "title": "Test document",
++        "kind": "text",
++        "text": "This privacy policy says we collect your location and share it with third parties.",
++        "consent": True,
++        "ai_consent": False,
++    }
++    body.update(kw)
++    return body
++
++
++def test_analyze_requires_consent():
++    response = client.post("/analyze-document", json=_request(consent=False))
++    assert response.status_code == 403
++
++
++def test_analyze_rejects_oversized_text():
++    response = client.post("/analyze-document", json=_request(text="x" * 20001))
++    assert response.status_code == 422  # Pydantic max_length
++
++
++def test_analyze_local_findings_only_without_ai_consent():
++    response = client.post("/analyze-document", json=_request())
++    assert response.status_code == 200
++    data = response.json()
++    assert data["ai_status"] == "not_consented"
++    assert data["transmitted_chars"] == len(_request()["text"])
++    titles = [f["title"] for f in data["findings"]]
++    assert any("tracking" in t.lower() or "sharing" in t.lower() or "collect" in t.lower() for t in titles)
++    assert all(f["source"] == "local" for f in data["findings"])
++
++
++def test_suspicious_credential_request_is_flagged():
++    service = DocumentService()
++    result = service.analyze(AnalyzeDocumentRequest(**_request(
++        text="To continue, enter your password and the one-time code we sent you.",
++    )))
++    suspicious = [f for f in result.findings if f.category == "suspicious"]
++    assert len(suspicious) == 1
++    assert suspicious[0].severity == "high"
++    assert suspicious[0].kind == "potential"  # never "confirmed"
++
++
++def test_no_privacy_statements_found_is_honest():
++    service = DocumentService()
++    result = service.analyze(AnalyzeDocumentRequest(**_request(
++        text="The weather today is sunny and warm.",
++    )))
++    assert result.findings == []
++    assert "No privacy-related statements" in result.summary
++
++
++def test_analyze_ai_disabled_falls_back_to_local():
++    service = DocumentService(gemini=GeminiClient(api_key=None))
++    result = service.analyze(AnalyzeDocumentRequest(**_request(ai_consent=True)))
++    assert result.ai_status == "disabled"
++    assert result.findings  # local findings still complete
++
++
++def test_gemini_document_finding_must_quote_the_text():
++    payload = json.dumps({
++        "summary": "ok",
++        "findings": [
++            {
++                "title": "Invented claim",
++                "severity": "high",
++                "kind": "confirmed",
++                "detail": "The document sells your data.",
++                "evidence": ["A secret clause says so."],
++            },
++            {
++                "title": "Location sharing",
++                "severity": "medium",
++                "kind": "potential",
++                "detail": "The text says location is shared.",
++                "evidence": ["share it with third parties"],
++            },
++        ],
++        "recommendations": [],
++    })
++    service = DocumentService(
++        gemini=GeminiClient(api_key="x", generate_fn=lambda prompt: payload)
++    )
++    result = service.analyze(AnalyzeDocumentRequest(**_request(ai_consent=True)))
++    gemini_findings = [f for f in result.findings if f.source == "gemini"]
++    assert len(gemini_findings) == 1
++    assert gemini_findings[0].title == "Location sharing"
++    # A document review can never "confirm" a practice.
++    assert gemini_findings[0].kind == "potential"
++
++
++# --- Gemini client corrections (Phase 4-corrections) ---
++
++
++def test_truncated_json_is_salvaged_when_complete():
++    # The 2048-token failure mode: a reply cut off mid-object.
++    raw = json.dumps({"summary": "ok", "findings": [{"title": "T", "detail": "D"}]})
++    cut = raw[:-3]  # remove the closing "}]}"
++    client = GeminiClient(api_key="x", generate_fn=lambda prompt: cut)
++    result = client.generate_assessment("hello")
++    assert result["summary"] == "ok"
++    assert client.last_diagnostics["truncated"] is True
++
++
++def test_garbage_is_discarded_not_invented():
++    assert _salvage_json("not json at all") is None
++    assert _salvage_json("") is None
++    client = GeminiClient(api_key="x", generate_fn=lambda prompt: "not json at all")
++    with pytest.raises(GeminiUnavailable):
++        client.generate_assessment("hello")
++
++
++def test_transient_error_is_retried_once_then_succeeds():
++    calls = {"n": 0}
++    payload = json.dumps({"summary": "ok", "findings": []})
++
++    def flaky(prompt):
++        calls["n"] += 1
++        if calls["n"] == 1:
++            raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
++        return payload
++
++    client = GeminiClient(api_key="x", generate_fn=flaky)
++    result = client.generate_assessment("hello")
++    assert result["summary"] == "ok"
++    assert calls["n"] == 2
++    assert client.last_diagnostics["attempts"] == 2
++
++
++def test_auth_error_is_not_retried():
++    calls = {"n": 0}
++
++    def bad_key(prompt):
++        calls["n"] += 1
++        raise RuntimeError("401 API key not valid")
++
++    client = GeminiClient(api_key="x", generate_fn=bad_key)
++    with pytest.raises(GeminiUnavailable) as excinfo:
++        client.generate_assessment("hello")
++    assert calls["n"] == 1
++    assert "configured key" in excinfo.value.reason
++
++
++def test_diagnostics_record_response_length():
++    payload = json.dumps({"summary": "ok", "findings": []})
++    client = GeminiClient(api_key="x", generate_fn=lambda prompt: payload)
++    client.generate_assessment("hello")
++    assert client.last_diagnostics["response_length"] == len(payload)
++    assert client.last_diagnostics["truncated"] is False
++    assert "prompt" not in str(client.last_diagnostics)
+diff --git a/c/backend/tests/test_evidence_filtering.py b/backend/tests/test_evidence_filtering.py
+new file mode 100644
+index 0000000..7fcbb6a
+--- /dev/null
++++ b/backend/tests/test_evidence_filtering.py
+@@ -0,0 +1,223 @@
++"""Regression tests for the Phase 4-corrections evidence bug.
++
++The Snapchat case: the progress screen correctly showed "No
++official policy document found, 0 unexplained, 7 unknown", but
++the final report marked camera, microphone, contacts, location
++and storage as CONFIRMED high-risk access unexplained by the
++policy — because service.py used unverified / unrelated document
++text as evidence. These tests pin the corrected behaviour:
++  - unverified documents are never confirmed evidence,
++  - missing documents are unknown, not confirmed mismatches,
++  - partial documents are incomplete evidence, not red,
++  - client-supplied verification flags are not trusted without
++    server-side verification,
++  - findings are grouped by capability (one storage finding, not
++    three), and progress-stage results match the final report.
++"""
++
++import json
++
++from app.ai.gemini_client import GeminiClient
++from app.assessment.models import AssessRequest
++from app.assessment.service import AssessmentService
++
++
++def _body(**overrides):
++    body = {
++        "package_name": "com.snapchat.android",
++        "app_name": "Snapchat",
++        "consent": True,
++        "ai_consent": False,
++        "permissions": [
++            {"name": "android.permission.CAMERA", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.RECORD_AUDIO", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.READ_CONTACTS", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.ACCESS_FINE_LOCATION", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.READ_MEDIA_IMAGES", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.READ_MEDIA_VIDEO", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.READ_EXTERNAL_STORAGE", "granted": True, "protectionLevel": "dangerous"},
++        ],
++    }
++    body.update(overrides)
++    return body
++
++
++def _verify_ok(fetched_text):
++    def verify(doc, *, app_name, developer_name, package_name):
++        return ("verified", "Verified (test stub).", fetched_text)
++
++    return verify
++
++
++def _verify_fails(doc, *, app_name, developer_name, package_name):
++    return (
++        "unverified",
++        "The document could not be re-verified (test stub).",
++        "",
++    )
++
++
++def test_unverified_google_platform_doc_is_excluded():
++    # The exact Snapchat bug: a Google platform policy supplied as
++    # the app's policy must not produce confirmed red findings.
++    service = AssessmentService(verify_fn=_verify_fails)
++    body = _body(
++        policy={
++            "status": "verified",  # client claims verified — not trusted
++            "source_url": "https://policies.google.com/privacy",
++            "text": "Google Privacy Policy. We collect location and camera data.",
++        }
++    )
++    result = service.assess(AssessRequest(**body))
++    assert result.policy_available is False
++    assert result.policy_status == "unverified"
++    assert result.excluded_documents
++    # Every granted sensitive permission is unknown (grey), none red.
++    assert all(i.section == "grey" for i in result.items if i.granted and i.protectionLevel == "dangerous")
++    assert not any(
++        f.kind == "confirmed" and f.category in ("camera", "microphone", "contacts", "location", "storage")
++        for f in result.findings
++    )
++    # Progress-stage consistency: the report agrees with "0
++    # unexplained, 7 unknown" — no confirmed mismatch findings.
++    assert not any(f.title.startswith("Camera access is not explained") for f in result.findings)
++
++
++def test_missing_policy_produces_unknown_not_confirmed():
++    service = AssessmentService()
++    result = service.assess(AssessRequest(**_body()))
++    assert result.policy_available is False
++    assert all(i.section == "grey" for i in result.items if i.granted)
++    assert all(f.kind == "unknown" for f in result.findings if f.category != "policy")
++    assert result.evidence_confidence == "low"
++
++
++def test_partial_document_is_incomplete_not_red():
++    # A verified but truncated policy that does not mention the
++    # category is incomplete evidence — grey, never red.
++    service = AssessmentService(
++        verify_fn=lambda doc, **kw: ("partial", "Partial (test stub).", "We collect your name only.")
++    )
++    body = _body(
++        policy={
++            "status": "partial",
++            "source_url": "https://example.com/privacy",
++            "text": "We collect your name only.",
++        }
++    )
++    result = service.assess(AssessRequest(**body))
++    assert result.policy_available is True
++    assert all(i.section == "grey" for i in result.items if i.granted)
++    assert not any(f.kind == "confirmed" for f in result.findings)
++
++
++def test_duplicate_storage_findings_are_grouped():
++    service = AssessmentService(verify_fn=_verify_ok(
++        "We collect your name and email address only."
++    ))
++    body = _body(
++        policy={
++            "status": "verified",
++            "source_url": "https://example.com/privacy",
++            "text": "We collect your name and email address only.",
++        }
++    )
++    result = service.assess(AssessRequest(**body))
++    storage_findings = [f for f in result.findings if f.category == "storage"]
++    # Three storage permissions (images, video, external storage)
++    # produce ONE finding that lists all three.
++    assert len(storage_findings) == 1
++    assert "READ_MEDIA_IMAGES" in storage_findings[0].detail
++
++
++def test_gemini_confirmed_is_downgraded_without_verified_evidence():
++    payload = json.dumps({
++        "summary": "ok",
++        "findings": [
++            {
++                "title": "Camera data is sold",
++                "severity": "high",
++                "kind": "confirmed",
++                "category": "camera",
++                "detail": "The app sells camera data.",
++                "evidence": ["Camera permission is granted."],
++            }
++        ],
++        "recommendations": [],
++    })
++    service = AssessmentService(
++        gemini=GeminiClient(api_key="x", generate_fn=lambda prompt: payload)
++    )
++    result = service.assess(AssessRequest(**_body(ai_consent=True)))
++    gemini_findings = [f for f in result.findings if f.source == "gemini"]
++    assert len(gemini_findings) == 1
++    # No complete verified policy exists, so "confirmed" must not
++    # survive: it is downgraded to "potential".
++    assert gemini_findings[0].kind == "potential"
++    assert "downgraded" in gemini_findings[0].detail
++
++
++def test_gemini_finding_without_real_evidence_is_discarded():
++    payload = json.dumps({
++        "summary": "ok",
++        "findings": [
++            {
++                "title": "Secret data theft",
++                "severity": "high",
++                "kind": "confirmed",
++                "category": "camera",
++                "detail": "The app steals your photos.",
++                "evidence": ["A secret internal report says so."],
++            }
++        ],
++        "recommendations": [],
++    })
++    service = AssessmentService(
++        gemini=GeminiClient(api_key="x", generate_fn=lambda prompt: payload)
++    )
++    result = service.assess(AssessRequest(**_body(ai_consent=True)))
++    gemini_findings = [f for f in result.findings if f.source == "gemini"]
++    assert gemini_findings == []
++    assert result.ai_status == "available"
++
++
++def test_progress_and_report_agree_on_unknown_count():
++    # The Snapchat progress screen showed 0 unexplained / 7 unknown.
++    # The final report must show the same: 0 red items, 7 grey items.
++    service = AssessmentService()
++    result = service.assess(AssessRequest(**_body()))
++    red = [i for i in result.items if i.section == "red"]
++    grey = [i for i in result.items if i.section == "grey"]
++    assert len(red) == 0
++    assert len(grey) == 7
++    unknown_findings = [f for f in result.findings if f.kind == "unknown"]
++    assert unknown_findings  # one per capability group
++
++
++def test_indrive_foreground_service_score():
++    # inDrive physical test: 52 requested, 36 allowed, 16 not
++    # allowed, 11 runtime, 34 auto-granted, 1 sensitive allowed,
++    # score 2/100. The sensitive permission is POST_NOTIFICATIONS
++    # (weight 2); foreground-service microphone/location must add 0.
++    service = AssessmentService()
++    body = {
++        "package_name": "com.indrive",
++        "app_name": "inDrive",
++        "consent": True,
++        "ai_consent": False,
++        "permissions": [
++            {"name": "android.permission.POST_NOTIFICATIONS", "granted": True, "protectionLevel": "dangerous"},
++            {"name": "android.permission.FOREGROUND_SERVICE_MICROPHONE", "granted": True, "protectionLevel": "normal"},
++            {"name": "android.permission.FOREGROUND_SERVICE_LOCATION", "granted": True, "protectionLevel": "normal"},
++            {"name": "android.permission.ACCESS_FINE_LOCATION", "granted": False, "protectionLevel": "dangerous"},
++            {"name": "android.permission.RECORD_AUDIO", "granted": False, "protectionLevel": "dangerous"},
++            {"name": "android.permission.INTERNET", "granted": True, "protectionLevel": "normal"},
++        ],
++    }
++    result = service.assess(AssessRequest(**body))
++    assert result.score == 2
++    assert result.level == "Low"
++    mic = [i for i in result.items if i.permission == "android.permission.FOREGROUND_SERVICE_MICROPHONE"][0]
++    assert mic.category == "foreground_service"
++    assert mic.weight == 0
++    assert "does not by itself" in mic.policyNote
+diff --git a/c/backend/tests/test_rate_limit.py b/backend/tests/test_rate_limit.py
+new file mode 100644
+index 0000000..0f00498
+--- /dev/null
++++ b/backend/tests/test_rate_limit.py
+@@ -0,0 +1,51 @@
++"""Tests for the Phase 6 rate limiter (POST /discover, /assess,
++/analyze-document). The limiter is in-memory and per client IP;
++tests lower the limit through settings and restore it afterwards.
++"""
++
++from fastapi.testclient import TestClient
++
++from app.config import settings
++from app.main import app, _request_log
++
++client = TestClient(app)
++
++
++def _body():
++    return {
++        "package_name": "com.example.test",
++        "app_name": "Test App",
++        "consent": True,
++        "ai_consent": False,
++        "permissions": [],
++    }
++
++
++def test_rate_limit_blocks_after_limit():
++    old_limit = settings.rate_limit_per_minute
++    _request_log.clear()
++    settings.rate_limit_per_minute = 3
++    try:
++        for _ in range(3):
++            response = client.post("/assess", json=_body())
++            assert response.status_code == 200
++        response = client.post("/assess", json=_body())
++        assert response.status_code == 429
++        assert response.headers.get("Retry-After") == "60"
++        assert "Too many requests" in response.text
++    finally:
++        settings.rate_limit_per_minute = old_limit
++        _request_log.clear()
++
++
++def test_rate_limit_does_not_block_get_endpoints():
++    old_limit = settings.rate_limit_per_minute
++    _request_log.clear()
++    settings.rate_limit_per_minute = 1
++    try:
++        for _ in range(3):
++            response = client.get("/health")
++            assert response.status_code == 200
++    finally:
++        settings.rate_limit_per_minute = old_limit
++        _request_log.clear()
+diff --git a/mobile/android/app/build.gradle.kts b/mobile/android/app/build.gradle.kts
+index 9ec0916..2d731ec 100644
+--- a/mobile/android/app/build.gradle.kts
++++ b/mobile/android/app/build.gradle.kts
+@@ -61,4 +61,7 @@ dependencies {
+     // 2.10.0 is the stable release that targets API 36-era tooling;
+     // no other new Android dependency was added.
+     implementation("androidx.work:work-runtime-ktx:2.10.0")
++    // Phase 5: on-device OCR for the screenshot / PDF scanner.
++    // The bundled Latin text model runs fully offline on the phone.
++    implementation("com.google.mlkit:text-recognition:16.0.1")
+ }
+diff --git a/mobile/android/app/src/main/kotlin/com/privacylens/app/MainActivity.kt b/mobile/android/app/src/main/kotlin/com/privacylens/app/MainActivity.kt
+index 53a93bc..349ccc2 100644
+--- a/mobile/android/app/src/main/kotlin/com/privacylens/app/MainActivity.kt
++++ b/mobile/android/app/src/main/kotlin/com/privacylens/app/MainActivity.kt
+@@ -43,5 +43,6 @@ class MainActivity : FlutterActivity() {
+         // FlutterPlugin (not a pub package), so manual registration
+         // is required.
+         flutterEngine.plugins.add(AppScannerPlugin())
++        flutterEngine.plugins.add(ScannerPlugin())
+     }
+ }
+diff --git a/c/mobile/android/app/src/main/kotlin/com/privacylens/app/ScannerPlugin.kt b/mobile/android/app/src/main/kotlin/com/privacylens/app/ScannerPlugin.kt
+new file mode 100644
+index 0000000..458e900
+--- /dev/null
++++ b/mobile/android/app/src/main/kotlin/com/privacylens/app/ScannerPlugin.kt
+@@ -0,0 +1,364 @@
++package com.privacylens.app
++
++import android.app.Activity
++import android.content.Context
++import android.content.Intent
++import android.graphics.Bitmap
++import android.graphics.pdf.PdfRenderer
++import android.net.Uri
++import android.os.Handler
++import android.os.Looper
++import android.os.ParcelFileDescriptor
++import android.provider.OpenableColumns
++import com.google.mlkit.vision.common.InputImage
++import com.google.mlkit.vision.text.TextRecognition
++import com.google.mlkit.vision.text.latin.TextRecognizerOptions
++import com.google.android.gms.tasks.Tasks
++import io.flutter.embedding.engine.plugins.FlutterPlugin
++import io.flutter.embedding.engine.plugins.activity.ActivityAware
++import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
++import io.flutter.plugin.common.MethodCall
++import io.flutter.plugin.common.MethodChannel
++import io.flutter.plugin.common.PluginRegistry
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.File
++import java.io.FileOutputStream
++import java.util.concurrent.TimeUnit
++
++/**
++ * Phase 5 — document and screenshot scanner (native side).
++ *
++ * What it does, and what it deliberately does NOT do:
++ *  - Picks an image or a PDF with the Android system picker
++ *    (ACTION_OPEN_DOCUMENT). The user chooses the file; nothing
++ *    is read without that choice. No storage permission is needed
++ *    for the picker on Android 13+.
++ *  - OCR runs ON THE DEVICE with ML Kit (com.google.mlkit:
++ *    text-recognition, bundled model). Extracted text is returned
++ *    to the Flutter UI for the user to review and edit. It is
++ *    only sent to the backend / Gemini after a separate consent
++ *    dialog in the app.
++ *  - PDFs are rendered page by page with Android's built-in
++ *    PdfRenderer and OCR'd the same way. Limits: 10 MB file,
++ *    20 pages. Encrypted or unreadable PDFs return an error
++ *    instead of invented text.
++ *  - Scan history is a small local list in SharedPreferences
++ *    (title, kind, summary, time). It never leaves the phone,
++ *    and the user can clear it from the Scanner tab.
++ *  - Screen capture (MediaProjection) is NOT implemented here.
++ *    It needs a foreground service and a system consent dialog,
++ *    and could not be made reliable within the deadline. The
++ *    Scanner tab says so honestly instead of faking it.
++ */
++class ScannerPlugin :
++    FlutterPlugin,
++    MethodChannel.MethodCallHandler,
++    ActivityAware,
++    PluginRegistry.ActivityResultListener {
++
++    companion object {
++        private const val REQUEST_PICK_IMAGE = 2001
++        private const val REQUEST_PICK_PDF = 2002
++        private const val MAX_FILE_BYTES = 10L * 1024L * 1024L // 10 MB
++        private const val MAX_PDF_PAGES = 20
++        private const val OCR_TIMEOUT_SECONDS = 30L
++        private const val HISTORY_PREFS = "privacylens_scans"
++        private const val HISTORY_KEY = "history"
++        private const val MAX_HISTORY_ITEMS = 50
++    }
++
++    private lateinit var channel: MethodChannel
++    private lateinit var context: Context
++    private var activity: Activity? = null
++    private var binding: ActivityPluginBinding? = null
++    private var pendingPickResult: MethodChannel.Result? = null
++    private var pendingPickKind: String? = null
++
++    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
++        context = binding.applicationContext
++        channel = MethodChannel(binding.binaryMessenger, "com.privacylens/scanner")
++        channel.setMethodCallHandler(this)
++    }
++
++    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
++        channel.setMethodCallHandler(null)
++    }
++
++    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
++        activity = binding.activity
++        this.binding = binding
++        binding.addActivityResultListener(this)
++    }
++
++    override fun onDetachedFromActivityForConfigChanges() {
++        activity = null
++    }
++
++    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
++        activity = binding.activity
++        this.binding = binding
++        binding.addActivityResultListener(this)
++    }
++
++    override fun onDetachedFromActivity() {
++        binding?.removeActivityResultListener(this)
++        binding = null
++        activity = null
++        pendingPickResult = null
++        pendingPickKind = null
++    }
++
++    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
++        if (requestCode != REQUEST_PICK_IMAGE && requestCode != REQUEST_PICK_PDF) {
++            return false
++        }
++        val result = pendingPickResult ?: return false
++        pendingPickResult = null
++        if (resultCode != Activity.RESULT_OK || data?.data == null) {
++            // Cancelled: null means "no file chosen", not an error.
++            result.success(null)
++            return true
++        }
++        val uri = data.data!!
++        val kind = pendingPickKind ?: "image"
++        pendingPickKind = null
++        runInBackground(result) { copyPickedFile(uri, kind) }
++        return true
++    }
++
++    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
++        when (call.method) {
++            "pickImage" -> pickFile(result, "image/*", REQUEST_PICK_IMAGE, "image")
++            "pickPdf" -> pickFile(result, "application/pdf", REQUEST_PICK_PDF, "pdf")
++            "extractTextFromImage" -> {
++                val path = call.argument<String>("path")
++                if (path.isNullOrBlank()) {
++                    result.error("INVALID_ARGUMENT", "path is required.", null)
++                } else {
++                    runInBackground(result) {
++                        mapOf<String, Any?>(
++                            "text" to ocrImage(File(path)),
++                            "pagesProcessed" to 1,
++                            "totalPages" to 1,
++                            "truncated" to false,
++                        )
++                    }
++                }
++            }
++            "extractTextFromPdf" -> {
++                val path = call.argument<String>("path")
++                if (path.isNullOrBlank()) {
++                    result.error("INVALID_ARGUMENT", "path is required.", null)
++                } else {
++                    runInBackground(result) { ocrPdf(File(path)) }
++                }
++            }
++            "getScanHistory" -> result.success(readHistory())
++            "saveScanHistoryItem" -> {
++                val item = call.argument<Map<String, Any?>>("item")
++                if (item == null) {
++                    result.error("INVALID_ARGUMENT", "item is required.", null)
++                } else {
++                    result.success(saveHistoryItem(item))
++                }
++            }
++            "clearScanHistory" -> {
++                context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
++                    .edit().remove(HISTORY_KEY).apply()
++                result.success(true)
++            }
++            else -> result.notImplemented()
++        }
++    }
++
++    private fun pickFile(
++        result: MethodChannel.Result,
++        mimeType: String,
++        requestCode: Int,
++        kind: String,
++    ) {
++        val act = activity
++        if (act == null) {
++            result.error(
++                "NO_ACTIVITY",
++                "Open PrivacyLens and try again — Android needs a visible screen to open the file picker.",
++                null,
++            )
++            return
++        }
++        if (pendingPickResult != null) {
++            result.error("IN_PROGRESS", "A file picker is already open.", null)
++            return
++        }
++        pendingPickResult = result
++        pendingPickKind = kind
++        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
++            addCategory(Intent.CATEGORY_OPENABLE)
++            type = mimeType
++        }
++        act.startActivityForResult(Intent.createChooser(intent, "Choose a file"), requestCode)
++    }
++
++    /** Copies the picked content URI into the app cache and returns its path. */
++    private fun copyPickedFile(uri: Uri, kind: String): String {
++        val resolver = context.contentResolver
++        val size = runCatching {
++            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
++                if (cursor.moveToFirst()) cursor.getLong(0) else -1L
++            } ?: -1L
++        }.getOrDefault(-1L)
++        if (size > MAX_FILE_BYTES) {
++            throw IllegalArgumentException(
++                "That file is over 10 MB. Choose a smaller file.",
++            )
++        }
++        val displayName = runCatching {
++            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
++                if (cursor.moveToFirst()) cursor.getString(0) else null
++            }
++        }.getOrNull()
++        val dir = File(context.cacheDir, "scans").apply { mkdirs() }
++        val safeName = (displayName ?: "scan").replace(Regex("[^A-Za-z0-9._-]"), "_")
++        val out = File(dir, "${System.currentTimeMillis()}_$safeName")
++        var copied = 0L
++        resolver.openInputStream(uri)?.use { input ->
++            FileOutputStream(out).use { output ->
++                val buffer = ByteArray(8192)
++                var read: Int
++                while (input.read(buffer).also { read = it } != -1) {
++                    copied += read
++                    if (copied > MAX_FILE_BYTES) {
++                        out.delete()
++                        throw IllegalArgumentException(
++                            "That file is over 10 MB. Choose a smaller file.",
++                        )
++                    }
++                    output.write(buffer, 0, read)
++                }
++            }
++        } ?: throw IllegalStateException("Could not read the selected file.")
++        return out.absolutePath
++    }
++
++    /** Runs ML Kit OCR on one image file, on a background thread. */
++    private fun ocrImage(file: File): String {
++        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
++        try {
++            val image = InputImage.fromFilePath(context, Uri.fromFile(file))
++            val visionText = Tasks.await(recognizer.process(image), OCR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
++            return visionText.text.trim()
++        } finally {
++            recognizer.close()
++        }
++    }
++
++    /** Renders PDF pages to bitmaps and OCRs each one. */
++    private fun ocrPdf(file: File): Map<String, Any?> {
++        val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
++        val renderer = PdfRenderer(pfd)
++        val totalPages = renderer.pageCount
++        val pagesToRead = minOf(totalPages, MAX_PDF_PAGES)
++        val texts = mutableListOf<String>()
++        try {
++            for (index in 0 until pagesToRead) {
++                renderer.openPage(index).use { page ->
++                    val scale = 2.0f
++                    val width = (page.width * scale).toInt().coerceAtMost(2048)
++                    val height = (page.height * scale).toInt().coerceAtMost(2048)
++                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
++                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
++                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
++                    try {
++                        val image = InputImage.fromBitmap(bitmap, 0)
++                        val visionText = Tasks.await(
++                            recognizer.process(image), OCR_TIMEOUT_SECONDS, TimeUnit.SECONDS,
++                        )
++                        val pageText = visionText.text.trim()
++                        if (pageText.isNotEmpty()) {
++                            texts.add("--- Page ${index + 1} ---\n$pageText")
++                        }
++                    } finally {
++                        recognizer.close()
++                        bitmap.recycle()
++                    }
++                }
++            }
++        } finally {
++            renderer.close()
++            pfd.close()
++        }
++        return mapOf<String, Any?>(
++            "text" to texts.joinToString("\n\n"),
++            "pagesProcessed" to pagesToRead,
++            "totalPages" to totalPages,
++            "truncated" to (totalPages > MAX_PDF_PAGES),
++        )
++    }
++
++    private fun readHistory(): List<Map<String, Any?>> {
++        val raw = context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
++            .getString(HISTORY_KEY, null) ?: return emptyList()
++        return runCatching {
++            val array = JSONArray(raw)
++            (0 until array.length()).mapNotNull { i ->
++                val obj = array.optJSONObject(i) ?: return@mapNotNull null
++                mapOf<String, Any?>(
++                    "id" to obj.optString("id"),
++                    "kind" to obj.optString("kind"),
++                    "title" to obj.optString("title"),
++                    "summary" to obj.optString("summary"),
++                    "timestamp" to obj.optString("timestamp"),
++                )
++            }
++        }.getOrDefault(emptyList())
++    }
++
++    private fun saveHistoryItem(item: Map<String, Any?>): Boolean {
++        val prefs = context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
++        val current = readHistory().toMutableList()
++        val obj = JSONObject()
++        obj.put("id", item["id"] ?: System.currentTimeMillis().toString())
++        obj.put("kind", item["kind"] ?: "")
++        obj.put("title", item["title"] ?: "")
++        obj.put("summary", item["summary"] ?: "")
++        obj.put("timestamp", item["timestamp"] ?: java.time.Instant.now().toString())
++        current.add(0, mapOf<String, Any?>(
++            "id" to obj.optString("id"),
++            "kind" to obj.optString("kind"),
++            "title" to obj.optString("title"),
++            "summary" to obj.optString("summary"),
++            "timestamp" to obj.optString("timestamp"),
++        ))
++        val trimmed = current.take(MAX_HISTORY_ITEMS)
++        val array = JSONArray()
++        for (entry in trimmed) {
++            val o = JSONObject()
++            o.put("id", entry["id"])
++            o.put("kind", entry["kind"])
++            o.put("title", entry["title"])
++            o.put("summary", entry["summary"])
++            o.put("timestamp", entry["timestamp"])
++            array.put(o)
++        }
++        prefs.edit().putString(HISTORY_KEY, array.toString()).apply()
++        return true
++    }
++
++    /** Runs [block] off the main thread and delivers its value/error on the main thread. */
++    private fun runInBackground(result: MethodChannel.Result, block: () -> Any?) {
++        val mainHandler = Handler(Looper.getMainLooper())
++        Thread {
++            try {
++                val value = block()
++                mainHandler.post { result.success(value) }
++            } catch (e: IllegalArgumentException) {
++                mainHandler.post { result.error("INVALID_FILE", e.message, null) }
++            } catch (e: Exception) {
++                mainHandler.post {
++                    result.error("CHANNEL_ERROR", e.message ?: "Unknown native error.", null)
++                }
++            }
++        }.start()
++    }
++}
+diff --git a/c/mobile/lib/data/models/document_analysis_result.dart b/mobile/lib/data/models/document_analysis_result.dart
+new file mode 100644
+index 0000000..350cb6e
+--- /dev/null
++++ b/mobile/lib/data/models/document_analysis_result.dart
+@@ -0,0 +1,134 @@
++/// The result of POST /analyze-document, parsed for the UI.
++class DocumentAnalysisFinding {
++  const DocumentAnalysisFinding({
++    required this.title,
++    required this.severity,
++    required this.kind,
++    required this.detail,
++    required this.evidence,
++    required this.source,
++    this.category = '',
++  });
++
++  factory DocumentAnalysisFinding.fromMap(Map<String, dynamic> map) {
++    final evidence = map['evidence'];
++    return DocumentAnalysisFinding(
++      title: map['title'] as String? ?? '',
++      severity: map['severity'] as String? ?? 'medium',
++      kind: map['kind'] as String? ?? 'potential',
++      detail: map['detail'] as String? ?? '',
++      evidence:
++          evidence is List
++              ? evidence.map((e) => e.toString()).toList()
++              : const <String>[],
++      source: map['source'] as String? ?? 'local',
++      category: map['category'] as String? ?? '',
++    );
++  }
++
++  final String title;
++  final String severity;
++  final String kind;
++  final String detail;
++  final List<String> evidence;
++  final String source;
++  final String category;
++
++  bool get isGemini => source == 'gemini';
++}
++
++class DocumentAnalysisResult {
++  const DocumentAnalysisResult({
++    required this.title,
++    required this.kind,
++    required this.transmittedChars,
++    required this.findings,
++    required this.aiStatus,
++    required this.summary,
++    this.aiModel,
++    this.aiSummary,
++    this.aiReason,
++  });
++
++  factory DocumentAnalysisResult.fromMap(Map<String, dynamic> map) {
++    final rawFindings = map['findings'] as List<dynamic>? ?? <dynamic>[];
++    return DocumentAnalysisResult(
++      title: map['title'] as String? ?? 'Document',
++      kind: map['kind'] as String? ?? 'text',
++      transmittedChars: map['transmitted_chars'] as int? ?? 0,
++      findings:
++          rawFindings
++              .whereType<Map>()
++              .map(
++                (f) => DocumentAnalysisFinding.fromMap(
++                  f.map((k, v) => MapEntry(k.toString(), v)),
++                ),
++              )
++              .toList(),
++      aiStatus: map['ai_status'] as String? ?? 'disabled',
++      summary: map['summary'] as String? ?? '',
++      aiModel: map['ai_model'] as String?,
++      aiSummary: map['ai_summary'] as String?,
++      aiReason: map['ai_reason'] as String?,
++    );
++  }
++
++  final String title;
++  final String kind;
++  final int transmittedChars;
++  final List<DocumentAnalysisFinding> findings;
++  final String aiStatus;
++  final String summary;
++  final String? aiModel;
++  final String? aiSummary;
++  final String? aiReason;
++
++  String get aiStatusLabel {
++    switch (aiStatus) {
++      case 'available':
++        return 'Gemini analysis included';
++      case 'not_consented':
++        return 'Gemini analysis was not run — you did not approve it';
++      case 'disabled':
++        return 'Gemini is not set up on the backend — local findings only';
++      case 'unavailable':
++      default:
++        return 'Gemini was unavailable — local findings only';
++    }
++  }
++}
++
++/// One past scan, stored locally on the phone only.
++class ScanHistoryItem {
++  const ScanHistoryItem({
++    required this.id,
++    required this.kind,
++    required this.title,
++    required this.summary,
++    required this.timestamp,
++  });
++
++  factory ScanHistoryItem.fromMap(Map<String, dynamic> map) {
++    return ScanHistoryItem(
++      id: map['id'] as String? ?? '',
++      kind: map['kind'] as String? ?? '',
++      title: map['title'] as String? ?? '',
++      summary: map['summary'] as String? ?? '',
++      timestamp: map['timestamp'] as String? ?? '',
++    );
++  }
++
++  Map<String, dynamic> toMap() => <String, dynamic>{
++    'id': id,
++    'kind': kind,
++    'title': title,
++    'summary': summary,
++    'timestamp': timestamp,
++  };
++
++  final String id;
++  final String kind;
++  final String title;
++  final String summary;
++  final String timestamp;
++}
+diff --git a/c/mobile/lib/data/services/document_scanner_service.dart b/mobile/lib/data/services/document_scanner_service.dart
+new file mode 100644
+index 0000000..9858ec4
+--- /dev/null
++++ b/mobile/lib/data/services/document_scanner_service.dart
+@@ -0,0 +1,285 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/services.dart';
++
++import '../../core/constants/app_constants.dart';
++import '../../core/errors/app_exception.dart';
++import '../models/document_analysis_result.dart';
++import 'policy_discovery_service.dart';
++
++/// Talks to the native scanner plugin (file picker + on-device OCR)
++/// and to the backend for document analysis.
++///
++/// What is sent, and only after the user approves it:
++/// - The extracted text the user reviewed and edited in the app.
++///   Nothing else from the file is sent — no image, no PDF, no
++///   file name beyond the title shown in the result.
++/// - Sending the text on to Gemini needs the separate AI consent
++///   ([aiConsent]); without it the backend returns local findings
++///   only and ai_status is 'not_consented'.
++///
++/// Limits enforced here and on the backend: at most 20,000
++/// characters of text per analysis. Larger text is rejected
++/// before any request is made.
++class DocumentScannerService {
++  DocumentScannerService({
++    MethodChannel? channel,
++    PolicyDiscoveryService? discoveryService,
++    DocumentFetcher? fetcher,
++  }) : _channel =
++           channel ?? const MethodChannel('com.privacylens/scanner'),
++       _discovery = discoveryService ?? PolicyDiscoveryService(),
++       _fetcher = fetcher ?? _defaultFetcher;
++
++  static const int maxDocumentChars = 20000;
++  static const int maxFileBytes = 10 * 1024 * 1024;
++
++  final MethodChannel _channel;
++  final PolicyDiscoveryService _discovery;
++  final DocumentFetcher _fetcher;
++
++  /// Opens the Android system picker for an image. Returns the
++  /// cached file path, or null when the user cancels.
++  Future<String?> pickImage() async {
++    try {
++      return await _channel.invokeMethod<String>(
++        AppConstants.methodPickImage,
++      );
++    } on PlatformException catch (e) {
++      throw AppScannerException('PICKER_ERROR', _pickerMessage(e));
++    } on MissingPluginException {
++      throw const AppScannerException(
++        'PICKER_UNAVAILABLE',
++        'The file picker is not available on this device.',
++      );
++    }
++  }
++
++  /// Opens the Android system picker for a PDF. Returns the cached
++  /// file path, or null when the user cancels.
++  Future<String?> pickPdf() async {
++    try {
++      return await _channel.invokeMethod<String>(AppConstants.methodPickPdf);
++    } on PlatformException catch (e) {
++      throw AppScannerException('PICKER_ERROR', _pickerMessage(e));
++    } on MissingPluginException {
++      throw const AppScannerException(
++        'PICKER_UNAVAILABLE',
++        'The file picker is not available on this device.',
++      );
++    }
++  }
++
++  /// Runs on-device OCR on an image file. Returns the extracted
++  /// text plus page info (always 1 page for an image).
++  Future<OcrResult> extractTextFromImage(String path) async {
++    try {
++      final result = await _channel.invokeMethod<Map<Object?, Object?>>(
++        AppConstants.methodExtractTextFromImage,
++        <String, dynamic>{'path': path},
++      );
++      final map = _stringMap(result);
++      return OcrResult(
++        text: map['text'] as String? ?? '',
++        pagesProcessed: map['pagesProcessed'] as int? ?? 1,
++        totalPages: map['totalPages'] as int? ?? 1,
++        truncated: map['truncated'] as bool? ?? false,
++      );
++    } on PlatformException catch (e) {
++      throw AppScannerException('OCR_ERROR', _pickerMessage(e));
++    } on MissingPluginException {
++      throw const AppScannerException(
++        'OCR_UNAVAILABLE',
++        'On-device text recognition is not available on this device.',
++      );
++    }
++  }
++
++  /// Renders a PDF's pages and OCRs each one. Returns the joined
++  /// text plus how many pages were read (at most 20).
++  Future<OcrResult> extractTextFromPdf(String path) async {
++    try {
++      final result = await _channel.invokeMethod<Map<Object?, Object?>>(
++        AppConstants.methodExtractTextFromPdf,
++        <String, dynamic>{'path': path},
++      );
++      final map = _stringMap(result);
++      return OcrResult(
++        text: map['text'] as String? ?? '',
++        pagesProcessed: map['pagesProcessed'] as int? ?? 0,
++        totalPages: map['totalPages'] as int? ?? 0,
++        truncated: map['truncated'] as bool? ?? false,
++      );
++    } on PlatformException catch (e) {
++      throw AppScannerException('OCR_ERROR', _pickerMessage(e));
++    } on MissingPluginException {
++      throw const AppScannerException(
++        'OCR_UNAVAILABLE',
++        'On-device text recognition is not available on this device.',
++      );
++    }
++  }
++
++  /// Sends reviewed text to the backend for a privacy review.
++  /// Throws before any request when the text is over the limit.
++  Future<DocumentAnalysisResult> analyzeDocument({
++    required String title,
++    required String kind,
++    required String text,
++    String? sourceUrl,
++    required bool aiConsent,
++  }) async {
++    final trimmed = text.trim();
++    if (trimmed.isEmpty) {
++      throw const AppScannerException(
++        'EMPTY_TEXT',
++        'There is no text to analyse. Pick a file with readable text, or paste some text first.',
++      );
++    }
++    if (trimmed.length > maxDocumentChars) {
++      throw AppScannerException(
++        'TEXT_TOO_LONG',
++        'This text is ${trimmed.length} characters, over the '
++        '$maxDocumentChars-character limit. Remove some text and try again.',
++      );
++    }
++    final base = await _discovery.backendUrl();
++    final body = <String, dynamic>{
++      'title': title,
++      'kind': kind,
++      'text': trimmed,
++      'consent': true,
++      'ai_consent': aiConsent,
++      if (sourceUrl?.isNotEmpty == true) 'source_url': sourceUrl,
++    };
++    final json = await _fetcher(Uri.parse('$base/analyze-document'), body);
++    return DocumentAnalysisResult.fromMap(json);
++  }
++
++  /// Local scan history (on the phone only).
++  Future<List<ScanHistoryItem>> getHistory() async {
++    try {
++      final result = await _channel.invokeMethod<List<Object?>>(
++        AppConstants.methodGetScanHistory,
++      );
++      return (result ?? <Object?>[])
++          .whereType<Map>()
++          .map(
++            (m) => ScanHistoryItem.fromMap(
++              m.map((k, v) => MapEntry(k.toString(), v)),
++            ),
++          )
++          .toList();
++    } on PlatformException {
++      return <ScanHistoryItem>[];
++    } on MissingPluginException {
++      return <ScanHistoryItem>[];
++    }
++  }
++
++  Future<void> saveHistoryItem(ScanHistoryItem item) async {
++    try {
++      await _channel.invokeMethod<bool>(
++        AppConstants.methodSaveScanHistoryItem,
++        <String, dynamic>{'item': item.toMap()},
++      );
++    } on PlatformException {
++      // History is best-effort; a failure here must not break a scan.
++    } on MissingPluginException {
++      // Same: ignore.
++    }
++  }
++
++  Future<void> clearHistory() async {
++    try {
++      await _channel.invokeMethod<bool>(
++        AppConstants.methodClearScanHistory,
++      );
++    } on PlatformException {
++      // Best-effort.
++    } on MissingPluginException {
++      // Best-effort.
++    }
++  }
++
++  static String _pickerMessage(PlatformException e) {
++    if (e.code == 'INVALID_FILE') {
++      return e.message ?? 'That file could not be used.';
++    }
++    return e.message ?? 'Something went wrong. Please try again.';
++  }
++
++  static Map<String, dynamic> _stringMap(Map<Object?, Object?>? result) {
++    if (result == null) return <String, dynamic>{};
++    return result.map((k, v) => MapEntry(k.toString(), v));
++  }
++
++  static Future<Map<String, dynamic>> _defaultFetcher(
++    Uri uri,
++    Map<String, dynamic> body,
++  ) async {
++    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
++    try {
++      final request = await client.postUrl(uri);
++      request.headers.contentType = ContentType.json;
++      request.write(jsonEncode(body));
++      final response = await request.close().timeout(const Duration(seconds: 45));
++      final text = await response.transform(utf8.decoder).join();
++      if (response.statusCode == 403) {
++        throw const AppScannerException(
++          'CONSENT_REQUIRED',
++          'The backend needs your approval before it analyses this document.',
++        );
++      }
++      if (response.statusCode == 429) {
++        throw const AppScannerException(
++          'RATE_LIMITED',
++          'Too many requests. Please wait a minute and try again.',
++        );
++      }
++      if (response.statusCode != 200) {
++        String detail = 'The backend returned HTTP ${response.statusCode}.';
++        try {
++          final parsed = jsonDecode(text);
++          if (parsed is Map && parsed['detail'] is String) {
++            detail = parsed['detail'] as String;
++          }
++        } catch (_) {
++          // Keep the HTTP status as the detail.
++        }
++        throw AppScannerException('BACKEND_ERROR', detail);
++      }
++      final parsed = jsonDecode(text);
++      if (parsed is! Map<String, dynamic>) {
++        throw const AppScannerException(
++          'BACKEND_ERROR',
++          'The backend returned a reply PrivacyLens could not read.',
++        );
++      }
++      return parsed;
++    } on AppScannerException {
++      rethrow;
++    } finally {
++      client.close();
++    }
++  }
++}
++
++typedef DocumentFetcher =
++    Future<Map<String, dynamic>> Function(Uri uri, Map<String, dynamic> body);
++
++/// The result of on-device OCR: the text, and how much was read.
++class OcrResult {
++  const OcrResult({
++    required this.text,
++    required this.pagesProcessed,
++    required this.totalPages,
++    required this.truncated,
++  });
++
++  final String text;
++  final int pagesProcessed;
++  final int totalPages;
++  final bool truncated;
++}
+diff --git a/mobile/lib/presentation/screens/assessment_screen.dart b/mobile/lib/presentation/screens/assessment_screen.dart
+index ff3bd5d..0e2e76a 100644
+--- a/mobile/lib/presentation/screens/assessment_screen.dart
++++ b/mobile/lib/presentation/screens/assessment_screen.dart
+@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
+ import '../../core/theme/app_theme.dart';
+ import '../../core/utils/recommendations.dart';
+ import '../../core/utils/risk_scorer.dart';
++import '../../data/models/assessment_result.dart';
+ import '../../data/models/installed_app.dart';
+ import '../../data/repositories/app_repository.dart';
+ import '../../data/services/assessment_service.dart';
+@@ -10,9 +11,9 @@ import '../widgets/ai_consent_dialog.dart';
+ import '../widgets/state_widgets.dart';
+ import 'risk_dashboard_screen.dart';
+ 
+-/// Full agentic assessment for one app (Phase 4).
++/// Full agentic assessment for one app (Phase 4, 12 stages in Phase 7).
+ ///
+-/// The screen shows the eight stages with their real status:
++/// The screen shows the twelve stages with their real status:
+ /// pending -> running -> done / failed / skipped. Each stage
+ /// updates only when its step actually finishes — there is no
+ /// simulated progress and no fake step.
+@@ -155,9 +156,61 @@ class _AssessmentScreenState extends State<AssessmentScreen> {
+     );
+   }
+ 
++  Widget _evidenceCard(AssessmentResult result) {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                const Icon(Icons.fact_check_outlined, size: 18),
++                const SizedBox(width: 6),
++                Text(
++                  result.evidenceConfidenceLabel,
++                  style: const TextStyle(fontWeight: FontWeight.w600),
++                ),
++              ],
++            ),
++            const SizedBox(height: 4),
++            Text(
++              result.evidenceSummary,
++              style: const TextStyle(fontSize: 13, color: AppTheme.textMuted),
++            ),
++            const SizedBox(height: 4),
++            Text(
++              'Policy: ${result.policyStatus} · Terms: ${result.termsStatus}',
++              style: const TextStyle(fontSize: 12, color: AppTheme.textFaint),
++            ),
++            if (result.excludedDocuments.isNotEmpty) ...[
++              const SizedBox(height: 6),
++              for (final excluded in result.excludedDocuments)
++                Text(
++                  'Not used as evidence — $excluded',
++                  style: const TextStyle(
++                    fontSize: 12,
++                    color: AppTheme.warning,
++                  ),
++                ),
++            ],
++          ],
++        ),
++      ),
++    );
++  }
++
+   Widget _buildResult() {
+     final assessment = _assessment!;
+     final result = assessment.result;
++    // The backend score is authoritative when available: it uses
++    // the server-verified evidence, while the local score uses the
++    // discovery result as reported by the app. They agree in most
++    // cases; when they differ, the backend's evidence was different
++    // (for example, a document the app thought was verified was
++    // actually a platform policy).
++    final displayScore = result?.score ?? assessment.score.score;
++    final displayLevel = result?.level ?? assessment.score.level.label;
+     final recommendations = buildRecommendations(
+       assessment.score,
+       policyUrl: assessment.discovery?.privacyPolicy.sourceUrl,
+@@ -172,7 +225,7 @@ class _AssessmentScreenState extends State<AssessmentScreen> {
+               crossAxisAlignment: CrossAxisAlignment.start,
+               children: [
+                 Text(
+-                  'Privacy exposure score: ${assessment.score.score}/100 — ${assessment.score.level.label}',
++                  'Privacy exposure score: $displayScore/100 — $displayLevel',
+                   style: const TextStyle(
+                     fontSize: 18,
+                     fontWeight: FontWeight.bold,
+@@ -216,6 +269,8 @@ class _AssessmentScreenState extends State<AssessmentScreen> {
+           ),
+         ),
+         const SizedBox(height: 8),
++        if (result != null) _evidenceCard(result),
++        const SizedBox(height: 8),
+         ElevatedButton.icon(
+           onPressed:
+               () => Navigator.of(context).push(
+diff --git a/mobile/lib/presentation/screens/permission_detail_screen.dart b/mobile/lib/presentation/screens/permission_detail_screen.dart
+index aee3b6b..fe7e9ba 100644
+--- a/mobile/lib/presentation/screens/permission_detail_screen.dart
++++ b/mobile/lib/presentation/screens/permission_detail_screen.dart
+@@ -234,6 +234,11 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
+                     result.dangerousGrantedCount,
+                     highlight: result.dangerousGrantedCount > 0,
+                   ),
++                  if (result.foregroundServiceCount > 0)
++                    _countRow(
++                      'Foreground-service capabilities',
++                      result.foregroundServiceGrantedCount,
++                    ),
+                   const SizedBox(height: 12),
+                   const Text(
+                     '“Currently allowed” means Android says this permission '
+@@ -242,6 +247,18 @@ class _PermissionDetailScreenState extends State<PermissionDetailScreen> {
+                     'says you personally allowed it.',
+                     style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+                   ),
++                  if (result.foregroundServiceCount > 0) ...[
++                    const SizedBox(height: 8),
++                    const Text(
++                      '“Foreground-service capabilities” let the app keep '
++                      'running in the background for a task. They do not by '
++                      'themselves give it microphone, camera, or location '
++                      'access — a microphone or location permission is only '
++                      'real access when it appears as a separate runtime '
++                      'permission above.',
++                      style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
++                    ),
++                  ],
+                   const SizedBox(height: 8),
+                   const Text(
+                     '“Sensitive permissions” are the ones that can access '
+diff --git a/mobile/lib/presentation/screens/policy_discovery_screen.dart b/mobile/lib/presentation/screens/policy_discovery_screen.dart
+index b2df780..8c09a71 100644
+--- a/mobile/lib/presentation/screens/policy_discovery_screen.dart
++++ b/mobile/lib/presentation/screens/policy_discovery_screen.dart
+@@ -1,5 +1,6 @@
+ import 'package:flutter/material.dart';
+ 
++import '../../core/theme/app_theme.dart';
+ import '../../data/models/discovery_result.dart';
+ import '../../data/models/installed_app.dart';
+ import '../../data/models/permission_result.dart';
+@@ -320,12 +321,57 @@ class _PolicyDiscoveryScreenState extends State<PolicyDiscoveryScreen> {
+                 style: theme.textTheme.bodySmall,
+               ),
+             ],
++            if (doc.retrievedAt != null) ...<Widget>[
++              const SizedBox(height: 4),
++              Text(
++                'Retrieved: ${doc.retrievedAt}',
++                style: theme.textTheme.bodySmall,
++              ),
++            ],
++            if (title == 'Data Safety' &&
++                doc.dataSafetyCategories.isNotEmpty) ...<Widget>[
++              const SizedBox(height: 8),
++              const Text(
++                'Data categories mentioned:',
++                style: TextStyle(fontWeight: FontWeight.w600),
++              ),
++              const SizedBox(height: 4),
++              Wrap(
++                spacing: 6,
++                runSpacing: 6,
++                children: [
++                  for (final category in doc.dataSafetyCategories)
++                    Chip(label: Text(category)),
++                ],
++              ),
++            ],
++            if (title == 'Data Safety') ...<Widget>[
++              const SizedBox(height: 8),
++              Text(
++                'Encryption in transit: ${_boolLabel(doc.encryptionInTransit)}',
++              ),
++              Text(
++                'Data deletion requests: ${_boolLabel(doc.deletionSupported)}',
++              ),
++              Text('Tracking mentioned: ${_boolLabel(doc.tracking)}'),
++              const SizedBox(height: 4),
++              const Text(
++                'Data Safety is developer-declared, not an independent '
++                'security audit.',
++                style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
++              ),
++            ],
+           ],
+         ),
+       ),
+     );
+   }
+ 
++  static String _boolLabel(bool? value) {
++    if (value == null) return 'Not stated in what could be read';
++    return value ? 'Yes' : 'No';
++  }
++
+   Widget _stepTile(
+     BuildContext context, {
+     required int number,
+diff --git a/mobile/lib/presentation/screens/risk_dashboard_screen.dart b/mobile/lib/presentation/screens/risk_dashboard_screen.dart
+index a516a61..9e13a0d 100644
+--- a/mobile/lib/presentation/screens/risk_dashboard_screen.dart
++++ b/mobile/lib/presentation/screens/risk_dashboard_screen.dart
+@@ -74,7 +74,7 @@ class RiskDashboardScreen extends StatelessWidget {
+             padding: const EdgeInsets.all(16),
+             child: Card(
+               child: Padding(
+-                padding: const EdgeInsets.all(20),
++                padding: const EdgeInsets.all(14),
+                 child: Column(
+                   children: [
+                     _ScoreDial(score: score.score, color: _levelColor),
+@@ -82,7 +82,7 @@ class RiskDashboardScreen extends StatelessWidget {
+                     Text(
+                       score.level.label,
+                       style: TextStyle(
+-                        fontSize: 22,
++                        fontSize: 19,
+                         fontWeight: FontWeight.bold,
+                         color: _levelColor,
+                       ),
+@@ -229,7 +229,7 @@ class _ScoreDial extends StatelessWidget {
+               Text(
+                 '$score',
+                 style: const TextStyle(
+-                  fontSize: 44,
++                  fontSize: 36,
+                   fontWeight: FontWeight.bold,
+                 ),
+               ),
+diff --git a/c/mobile/lib/presentation/screens/scanner_screen.dart b/mobile/lib/presentation/screens/scanner_screen.dart
+new file mode 100644
+index 0000000..940d249
+--- /dev/null
++++ b/mobile/lib/presentation/screens/scanner_screen.dart
+@@ -0,0 +1,751 @@
++import 'package:flutter/material.dart';
++
++import '../../core/theme/app_theme.dart';
++import '../../data/models/document_analysis_result.dart';
++import '../../data/repositories/app_repository.dart';
++import '../../data/services/document_scanner_service.dart';
++import '../../data/services/policy_discovery_service.dart';
++
++/// Phase 5 — Scanner tab.
++///
++/// Four ways to check a document, and one honest limitation:
++///  A. Screenshot / image — picked with the Android system picker,
++///     read on the device with ML Kit OCR, shown for review.
++///  B. PDF — picked with the system picker, rendered and OCR'd on
++///     the device (max 10 MB, 20 pages).
++///  C. URL / pasted text — a policy link is fetched through the
++///     backend's secure fetcher, or text is pasted directly.
++///  D. Screen capture — NOT implemented (see the card below).
++///
++/// Nothing is sent anywhere until the user reviews the extracted
++/// text and taps an analyse button. Sending the text to Gemini
++/// needs a separate consent dialog. The backend receives only the
++/// reviewed text — never the image or the PDF file itself.
++class ScannerScreen extends StatefulWidget {
++  const ScannerScreen({super.key, required this.repository});
++
++  final AppRepository repository;
++
++  @override
++  State<ScannerScreen> createState() => _ScannerScreenState();
++}
++
++class _ScannerScreenState extends State<ScannerScreen> {
++  final DocumentScannerService _scanner = DocumentScannerService();
++  final PolicyDiscoveryService _discovery = PolicyDiscoveryService();
++  final TextEditingController _textController = TextEditingController();
++  final TextEditingController _urlController = TextEditingController();
++
++  bool _busy = false;
++  String? _error;
++  String? _sourceTitle;
++  String? _sourceKind;
++  String? _ocrNote;
++  DocumentAnalysisResult? _result;
++  List<ScanHistoryItem> _history = <ScanHistoryItem>[];
++  bool _historyLoaded = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _loadHistory();
++  }
++
++  @override
++  void dispose() {
++    _textController.dispose();
++    _urlController.dispose();
++    super.dispose();
++  }
++
++  Future<void> _loadHistory() async {
++    final history = await _scanner.getHistory();
++    if (!mounted) return;
++    setState(() {
++      _history = history;
++      _historyLoaded = true;
++    });
++  }
++
++  void _setBusy(bool value) {
++    if (mounted) setState(() => _busy = value);
++  }
++
++  void _showError(String message) {
++    if (mounted) setState(() => _error = message);
++  }
++
++  Future<void> _pickImage() async {
++    _setBusy(true);
++    setState(() {
++      _error = null;
++      _result = null;
++    });
++    try {
++      final path = await _scanner.pickImage();
++      if (path == null) return; // User cancelled.
++      final ocr = await _scanner.extractTextFromImage(path);
++      _applyOcr(ocr, kind: 'image', title: 'Screenshot / image');
++    } on Exception catch (e) {
++      _showError(e.toString());
++    } finally {
++      _setBusy(false);
++    }
++  }
++
++  Future<void> _pickPdf() async {
++    _setBusy(true);
++    setState(() {
++      _error = null;
++      _result = null;
++    });
++    try {
++      final path = await _scanner.pickPdf();
++      if (path == null) return; // User cancelled.
++      final ocr = await _scanner.extractTextFromPdf(path);
++      _applyOcr(ocr, kind: 'pdf', title: 'PDF document');
++    } on Exception catch (e) {
++      _showError(e.toString());
++    } finally {
++      _setBusy(false);
++    }
++  }
++
++  void _applyOcr(OcrResult ocr, {required String kind, required String title}) {
++    setState(() {
++      _textController.text = ocr.text;
++      _sourceKind = kind;
++      _sourceTitle = title;
++      if (ocr.text.trim().isEmpty) {
++        _ocrNote =
++            'No text could be read from this file. It may be a photo '
++            'without text, or the text may be too small or unclear.';
++      } else if (ocr.truncated) {
++        _ocrNote =
++            'Read ${ocr.pagesProcessed} of ${ocr.totalPages} pages '
++            '(limit: 20 pages). The rest was not read.';
++      } else if (ocr.totalPages > 1) {
++        _ocrNote = 'Read ${ocr.pagesProcessed} page(s).';
++      } else {
++        _ocrNote = null;
++      }
++    });
++  }
++
++  Future<void> _fetchUrl() async {
++    final url = _urlController.text.trim();
++    if (url.isEmpty) {
++      _showError('Paste a link first — it must start with https://');
++      return;
++    }
++    if (!url.startsWith('https://')) {
++      _showError('Only secure (https) links are fetched.');
++      return;
++    }
++    _setBusy(true);
++    setState(() {
++      _error = null;
++      _result = null;
++    });
++    try {
++      final result = await _discovery.discover(
++        packageName: 'com.privacylens.scanner',
++        appName: 'Scanner',
++        manualUrl: url,
++      );
++      final text = result.privacyPolicy.excerpt ?? '';
++      setState(() {
++        _textController.text = text;
++        _sourceKind = 'url';
++        _sourceTitle = url;
++        _ocrNote =
++            'Source: ${result.privacyPolicy.status.name} — '
++            '${result.privacyPolicy.detail}';
++      });
++    } on Exception catch (e) {
++      _showError(e.toString());
++    } finally {
++      _setBusy(false);
++    }
++  }
++
++  Future<void> _analyse({required bool aiConsent}) async {
++    if (aiConsent) {
++      final choice = await _showDocumentAiConsentDialog();
++      if (choice == null) return; // Cancelled.
++      if (choice == false) {
++        aiConsent = false; // Chose local analysis only.
++      }
++    }
++    _setBusy(true);
++    setState(() {
++      _error = null;
++      _result = null;
++    });
++    try {
++      final result = await _scanner.analyzeDocument(
++        title: _sourceTitle ?? 'Document',
++        kind: _sourceKind ?? 'text',
++        text: _textController.text,
++        sourceUrl:
++            _sourceKind == 'url' ? _urlController.text.trim() : null,
++        aiConsent: aiConsent,
++      );
++      setState(() => _result = result);
++      await _scanner.saveHistoryItem(
++        ScanHistoryItem(
++          id: DateTime.now().millisecondsSinceEpoch.toString(),
++          kind: _sourceKind ?? 'text',
++          title: _sourceTitle ?? 'Document',
++          summary: result.summary,
++          timestamp: DateTime.now().toIso8601String(),
++        ),
++      );
++      await _loadHistory();
++    } on Exception catch (e) {
++      _showError(e.toString());
++    } finally {
++      _setBusy(false);
++    }
++  }
++
++  /// Three choices, like the assessment AI consent: Gemini, local
++  /// only, or cancel. Returns true (Gemini), false (local), null
++  /// (cancel).
++  Future<bool?> _showDocumentAiConsentDialog() {
++    return showDialog<bool>(
++      context: context,
++      barrierDismissible: false,
++      builder:
++          (context) => AlertDialog(
++            title: const Text('Use Gemini AI for this document?'),
++            content: SingleChildScrollView(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  const Text(
++                    'PrivacyLens can ask Gemini (Google\'s AI) to review '
++                    'the text you just checked.',
++                  ),
++                  const SizedBox(height: 12),
++                  const Text(
++                    'What would be sent to Google, only if you say yes:',
++                    style: TextStyle(fontWeight: FontWeight.w600),
++                  ),
++                  const SizedBox(height: 4),
++                  Text(
++                    '• The text above (${_textController.text.trim().length} characters)\n'
++                    '• Nothing else from the file',
++                  ),
++                  const SizedBox(height: 12),
++                  const Text(
++                    'What is never sent:',
++                    style: TextStyle(fontWeight: FontWeight.w600),
++                  ),
++                  const SizedBox(height: 4),
++                  const Text(
++                    '• The image or PDF file itself\n'
++                    '• Your list of installed apps\n'
++                    '• Passwords or personal content',
++                  ),
++                  const SizedBox(height: 12),
++                  const Text(
++                    'Remove any sensitive text from the box above before '
++                    'you say yes. The text is not stored by PrivacyLens.',
++                    style: TextStyle(color: AppTheme.textMuted),
++                  ),
++                ],
++              ),
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.of(context).pop(null),
++                child: const Text('Cancel'),
++              ),
++              TextButton(
++                onPressed: () => Navigator.of(context).pop(false),
++                child: const Text('Local analysis only'),
++              ),
++              ElevatedButton(
++                onPressed: () => Navigator.of(context).pop(true),
++                child: const Text('Yes, use Gemini AI'),
++              ),
++            ],
++          ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return Scaffold(
++      appBar: AppBar(title: const Text('Scanner')),
++      body: SingleChildScrollView(
++        padding: const EdgeInsets.all(16),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            const Text(
++              'Check a screenshot, document, or link for privacy risks.',
++              style: TextStyle(fontSize: 15, color: AppTheme.textMuted),
++            ),
++            const SizedBox(height: 4),
++            const Text(
++              'Text is read on your phone first. Nothing is sent anywhere '
++              'until you review it and tap an analyse button.',
++              style: TextStyle(fontSize: 13, color: AppTheme.textFaint),
++            ),
++            const SizedBox(height: 16),
++            if (_error != null) _errorCard(_error!),
++            _sectionCard(
++              icon: Icons.image_outlined,
++              title: 'Screenshot or image',
++              subtitle:
++                  'Pick a screenshot or photo. The text is read on your '
++                  'phone (ML Kit OCR).',
++              buttonLabel: 'Choose an image',
++              onPressed: _busy ? null : _pickImage,
++            ),
++            const SizedBox(height: 12),
++            _sectionCard(
++              icon: Icons.picture_as_pdf_outlined,
++              title: 'PDF document',
++              subtitle:
++                  'Pick a PDF. Pages are read on your phone (max 10 MB, '
++                  '20 pages).',
++              buttonLabel: 'Choose a PDF',
++              onPressed: _busy ? null : _pickPdf,
++            ),
++            const SizedBox(height: 12),
++            _urlCard(),
++            const SizedBox(height: 12),
++            _screenCaptureCard(),
++            const SizedBox(height: 16),
++            _textReviewCard(),
++            const SizedBox(height: 12),
++            Row(
++              children: [
++                Expanded(
++                  child: ElevatedButton(
++                    onPressed:
++                        _busy || _textController.text.trim().isEmpty
++                            ? null
++                            : () => _analyse(aiConsent: false),
++                    child: const Text('Analyse locally'),
++                  ),
++                ),
++                const SizedBox(width: 12),
++                Expanded(
++                  child: OutlinedButton(
++                    onPressed:
++                        _busy || _textController.text.trim().isEmpty
++                            ? null
++                            : () => _analyse(aiConsent: true),
++                    child: const Text('Analyse with Gemini AI'),
++                  ),
++                ),
++              ],
++            ),
++            if (_busy) ...[
++              const SizedBox(height: 16),
++              const LinearProgressIndicator(),
++            ],
++            if (_result != null) ...[
++              const SizedBox(height: 16),
++              _resultCard(_result!),
++            ],
++            const SizedBox(height: 24),
++            _historyCard(),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _errorCard(String message) {
++    return Container(
++      margin: const EdgeInsets.only(bottom: 12),
++      padding: const EdgeInsets.all(12),
++      decoration: BoxDecoration(
++        color: AppTheme.danger.withValues(alpha: 0.12),
++        borderRadius: BorderRadius.circular(12),
++      ),
++      child: Text(message, style: const TextStyle(fontSize: 14)),
++    );
++  }
++
++  Widget _sectionCard({
++    required IconData icon,
++    required String title,
++    required String subtitle,
++    required String buttonLabel,
++    required VoidCallback? onPressed,
++  }) {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Row(
++          children: [
++            Icon(icon, color: AppTheme.tealBright, size: 28),
++            const SizedBox(width: 12),
++            Expanded(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text(
++                    title,
++                    style: const TextStyle(
++                      fontSize: 15,
++                      fontWeight: FontWeight.w600,
++                    ),
++                  ),
++                  const SizedBox(height: 2),
++                  Text(
++                    subtitle,
++                    style: const TextStyle(
++                      fontSize: 13,
++                      color: AppTheme.textMuted,
++                    ),
++                  ),
++                ],
++              ),
++            ),
++            const SizedBox(width: 8),
++            ElevatedButton(onPressed: onPressed, child: Text(buttonLabel)),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _urlCard() {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                const Icon(Icons.link_outlined, color: AppTheme.tealBright),
++                const SizedBox(width: 8),
++                const Text(
++                  'Link or pasted text',
++                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
++                ),
++              ],
++            ),
++            const SizedBox(height: 8),
++            TextField(
++              controller: _urlController,
++              decoration: const InputDecoration(
++                hintText: 'https://example.com/privacy-policy',
++                labelText: 'Privacy policy or terms link (https only)',
++                border: OutlineInputBorder(),
++              ),
++              keyboardType: TextInputType.url,
++            ),
++            const SizedBox(height: 8),
++            Row(
++              children: [
++                ElevatedButton(
++                  onPressed: _busy ? null : _fetchUrl,
++                  child: const Text('Check this link'),
++                ),
++                const SizedBox(width: 8),
++                const Expanded(
++                  child: Text(
++                    'Or paste text in the box below.',
++                    style: TextStyle(
++                      fontSize: 13,
++                      color: AppTheme.textMuted,
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _screenCaptureCard() {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Row(
++          children: [
++            const Icon(Icons.videocam_off_outlined, color: AppTheme.textFaint),
++            const SizedBox(width: 12),
++            const Expanded(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text(
++                    'Live screen capture — not available',
++                    style: TextStyle(
++                      fontSize: 15,
++                      fontWeight: FontWeight.w600,
++                    ),
++                  ),
++                  SizedBox(height: 2),
++                  Text(
++                    'Recording the screen needs a foreground service and '
++                    'a system consent dialog, and could not be made '
++                    'reliable in this version. Use a screenshot instead — '
++                    'take one, then choose it above. PrivacyLens never '
++                    'records your screen in the background.',
++                    style: TextStyle(
++                      fontSize: 13,
++                      color: AppTheme.textMuted,
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _textReviewCard() {
++    final length = _textController.text.length;
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                const Text(
++                  'Text to analyse',
++                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
++                ),
++                const Spacer(),
++                Text(
++                  '$length / ${DocumentScannerService.maxDocumentChars} characters',
++                  style: const TextStyle(
++                    fontSize: 12,
++                    color: AppTheme.textFaint,
++                  ),
++                ),
++              ],
++            ),
++            if (_sourceTitle != null) ...[
++              const SizedBox(height: 4),
++              Text(
++                'From: $_sourceTitle',
++                style: const TextStyle(
++                  fontSize: 12,
++                  color: AppTheme.textMuted,
++                ),
++              ),
++            ],
++            if (_ocrNote != null) ...[
++              const SizedBox(height: 4),
++              Text(
++                _ocrNote!,
++                style: const TextStyle(fontSize: 12, color: AppTheme.warning),
++              ),
++            ],
++            const SizedBox(height: 8),
++            TextField(
++              controller: _textController,
++              maxLines: 8,
++              minLines: 4,
++              onChanged: (_) => setState(() {}),
++              decoration: const InputDecoration(
++                hintText:
++                    'Extracted text appears here. Review it — remove anything sensitive before analysing.',
++                border: OutlineInputBorder(),
++              ),
++            ),
++            const SizedBox(height: 8),
++            Align(
++              alignment: Alignment.centerRight,
++              child: TextButton(
++                onPressed:
++                    _textController.text.isEmpty
++                        ? null
++                        : () => setState(() {
++                          _textController.clear();
++                          _sourceTitle = null;
++                          _sourceKind = null;
++                          _ocrNote = null;
++                          _result = null;
++                        }),
++                child: const Text('Clear text'),
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _resultCard(DocumentAnalysisResult result) {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            const Text(
++              'Privacy review',
++              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
++            ),
++            const SizedBox(height: 4),
++            Text(result.summary, style: const TextStyle(fontSize: 14)),
++            const SizedBox(height: 4),
++            Text(
++              '${result.aiStatusLabel} · ${result.transmittedChars} characters sent',
++              style: const TextStyle(fontSize: 12, color: AppTheme.textFaint),
++            ),
++            if (result.aiSummary != null) ...[
++              const SizedBox(height: 8),
++              Text(
++                result.aiSummary!,
++                style: const TextStyle(fontSize: 14),
++              ),
++            ],
++            const SizedBox(height: 8),
++            for (final finding in result.findings)
++              _findingTile(finding),
++            if (result.findings.isEmpty)
++              const Text(
++                'No privacy-related statements were found in this text.',
++                style: TextStyle(fontSize: 14, color: AppTheme.textMuted),
++              ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _findingTile(DocumentAnalysisFinding finding) {
++    final color =
++        finding.severity == 'high'
++            ? AppTheme.danger
++            : finding.severity == 'medium'
++            ? AppTheme.warning
++            : AppTheme.success;
++    return Container(
++      margin: const EdgeInsets.only(bottom: 8),
++      padding: const EdgeInsets.all(10),
++      decoration: BoxDecoration(
++        border: Border.all(color: color.withValues(alpha: 0.5)),
++        borderRadius: BorderRadius.circular(10),
++      ),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Row(
++            children: [
++              Icon(
++                finding.isGemini ? Icons.auto_awesome_outlined : Icons.search,
++                size: 16,
++                color: color,
++              ),
++              const SizedBox(width: 6),
++              Expanded(
++                child: Text(
++                  finding.title,
++                  style: const TextStyle(
++                    fontSize: 14,
++                    fontWeight: FontWeight.w600,
++                  ),
++                ),
++              ),
++              Text(
++                finding.isGemini ? 'Gemini' : 'Local',
++                style: const TextStyle(
++                  fontSize: 11,
++                  color: AppTheme.textFaint,
++                ),
++              ),
++            ],
++          ),
++          const SizedBox(height: 4),
++          Text(finding.detail, style: const TextStyle(fontSize: 13)),
++          if (finding.evidence.isNotEmpty) ...[
++            const SizedBox(height: 4),
++            Text(
++              'Evidence: "${finding.evidence.first}"',
++              style: const TextStyle(
++                fontSize: 12,
++                color: AppTheme.textMuted,
++                fontStyle: FontStyle.italic,
++              ),
++            ),
++          ],
++        ],
++      ),
++    );
++  }
++
++  Widget _historyCard() {
++    return Card(
++      child: Padding(
++        padding: const EdgeInsets.all(12),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                const Text(
++                  'Recent scans',
++                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
++                ),
++                const Spacer(),
++                if (_history.isNotEmpty)
++                  TextButton(
++                    onPressed: () async {
++                      await _scanner.clearHistory();
++                      await _loadHistory();
++                    },
++                    child: const Text('Clear history'),
++                  ),
++              ],
++            ),
++            const Text(
++              'Stored only on this phone. Clear it any time.',
++              style: TextStyle(fontSize: 12, color: AppTheme.textFaint),
++            ),
++            const SizedBox(height: 8),
++            if (!_historyLoaded)
++              const Text('Loading…')
++            else if (_history.isEmpty)
++              const Text(
++                'No scans yet.',
++                style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
++              )
++            else
++              for (final item in _history)
++                ListTile(
++                  dense: true,
++                  contentPadding: EdgeInsets.zero,
++                  leading: Icon(
++                    item.kind == 'pdf'
++                        ? Icons.picture_as_pdf_outlined
++                        : item.kind == 'image'
++                        ? Icons.image_outlined
++                        : Icons.text_fields_outlined,
++                    color: AppTheme.tealBright,
++                  ),
++                  title: Text(item.title, style: const TextStyle(fontSize: 14)),
++                  subtitle: Text(
++                    item.summary,
++                    maxLines: 2,
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(fontSize: 12),
++                  ),
++                ),
++          ],
++        ),
++      ),
++    );
++  }
++}
+diff --git a/mobile/pubspec.yaml b/mobile/pubspec.yaml
+index 90f18ff..daced69 100644
+--- a/mobile/pubspec.yaml
++++ b/mobile/pubspec.yaml
+@@ -2,7 +2,7 @@ name: privacylens
+ description: "PrivacyLens AI — Phase 4: heads-up notifications, auto-refresh, privacy risk dashboard, Gemini AI assessment."
+ # Prevent accidental publishing to pub.dev.
+ publish_to: 'none'
+-version: 0.4.0+4
++version: 0.5.0+5
+ 
+ environment:
+   sdk: ^3.13.0
+diff --git a/mobile/test/assessment_service_test.dart b/mobile/test/assessment_service_test.dart
+index 61d5ffe..b39cb98 100644
+--- a/mobile/test/assessment_service_test.dart
++++ b/mobile/test/assessment_service_test.dart
+@@ -10,7 +10,7 @@ import 'package:privacylens/data/services/policy_discovery_service.dart';
+ /// Tests the agentic workflow orchestration with mocked channels
+ /// and fetchers — no backend, no device, no Gemini key needed.
+ ///
+-/// Pins: all 8 stages are reported in order with real statuses;
++/// Pins: all 12 stages are reported in order with real statuses;
+ /// a discovery failure does not stop the assessment (policy stays
+ /// unknown, local score still computed); the assess request sends
+ /// only one app's data with the AI consent flag the user chose.
+@@ -61,7 +61,7 @@ void main() {
+     isSystemApp: false,
+   );
+ 
+-  test('all eight stages run and the local score is computed', () async {
++  test('all twelve stages run and the local score is computed', () async {
+     final seenStages = <AssessmentStage>[];
+     final service = AssessmentService(
+       repository: AppRepository(),
+@@ -96,9 +96,9 @@ void main() {
+       },
+     );
+     // Every stage was reached (discovery failed, the rest completed).
+-    expect(seenStages.toSet().length, 8);
+-    expect(seenStages.first, AssessmentStage.inspect);
+-    expect(seenStages.last, AssessmentStage.recommend);
++    expect(seenStages.toSet().length, 12);
++    expect(seenStages.first, AssessmentStage.identifyApp);
++    expect(seenStages.last, AssessmentStage.requestMoreInfo);
+     // Local score from real permissions: location 15, internet 0.
+     expect(result.score.score, 15);
+     expect(result.score.level.label, 'Low');
+diff --git a/c/mobile/test/document_scanner_service_test.dart b/mobile/test/document_scanner_service_test.dart
+new file mode 100644
+index 0000000..b3553f6
+--- /dev/null
++++ b/mobile/test/document_scanner_service_test.dart
+@@ -0,0 +1,226 @@
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:privacylens/core/errors/app_exception.dart';
++import 'package:privacylens/data/models/document_analysis_result.dart';
++import 'package:privacylens/data/services/document_scanner_service.dart';
++
++/// Tests the Phase 5 scanner service with mocked channels and
++/// fetchers — no device, no backend, no Gemini key needed.
++///
++/// Pins: the picker and OCR channel calls, the 20,000-character
++/// client-side limit, the ai_consent flag in the request body,
++/// and the local scan history calls.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  const scannerChannelName = 'com.privacylens/scanner';
++  const appChannelName = 'com.privacylens/app_scanner';
++  late MethodChannel scannerChannel;
++  late MethodChannel appChannel;
++
++  setUp(() {
++    scannerChannel = const MethodChannel(scannerChannelName);
++    appChannel = const MethodChannel(appChannelName);
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(scannerChannel, (call) async {
++          switch (call.method) {
++            case 'pickImage':
++              return '/cache/scans/123_photo.jpg';
++            case 'pickPdf':
++              return '/cache/scans/456_doc.pdf';
++            case 'extractTextFromImage':
++              return <String, dynamic>{
++                'text': 'This privacy policy says we collect your location.',
++                'pagesProcessed': 1,
++                'totalPages': 1,
++                'truncated': false,
++              };
++            case 'extractTextFromPdf':
++              return <String, dynamic>{
++                'text': '--- Page 1 ---\nWe collect your contacts.',
++                'pagesProcessed': 1,
++                'totalPages': 3,
++                'truncated': false,
++              };
++            case 'getScanHistory':
++              return <Map<String, dynamic>>[
++                {
++                  'id': '1',
++                  'kind': 'image',
++                  'title': 'Screenshot / image',
++                  'summary': 'Found 2 privacy points.',
++                  'timestamp': '2026-11-29T10:00:00Z',
++                },
++              ];
++            case 'saveScanHistoryItem':
++            case 'clearScanHistory':
++              return true;
++            default:
++              return null;
++          }
++        });
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(appChannel, (call) async {
++          if (call.method == 'getBackendUrl') {
++            return 'http://127.0.0.1:8000';
++          }
++          return null;
++        });
++  });
++
++  tearDown(() {
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(scannerChannel, null);
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(appChannel, null);
++  });
++
++  test('pickImage returns the cached path', () async {
++    final service = DocumentScannerService();
++    expect(await service.pickImage(), '/cache/scans/123_photo.jpg');
++  });
++
++  test('pickPdf returns the cached path', () async {
++    final service = DocumentScannerService();
++    expect(await service.pickPdf(), '/cache/scans/456_doc.pdf');
++  });
++
++  test('OCR from image returns text and page info', () async {
++    final service = DocumentScannerService();
++    final result = await service.extractTextFromImage(
++      '/cache/scans/123_photo.jpg',
++    );
++    expect(result.text, contains('collect your location'));
++    expect(result.pagesProcessed, 1);
++    expect(result.totalPages, 1);
++    expect(result.truncated, isFalse);
++  });
++
++  test('OCR from PDF returns joined text and page counts', () async {
++    final service = DocumentScannerService();
++    final result = await service.extractTextFromPdf('/cache/scans/456_doc.pdf');
++    expect(result.text, contains('Page 1'));
++    expect(result.totalPages, 3);
++  });
++
++  test('analyze sends ai_consent and only the reviewed text', () async {
++    Map<String, dynamic>? sentBody;
++    final service = DocumentScannerService(
++      fetcher: (uri, body) async {
++        sentBody = body;
++        return <String, dynamic>{
++          'title': 'Screenshot / image',
++          'kind': 'image',
++          'transmitted_chars': 42,
++          'findings': <dynamic>[],
++          'ai_status': 'not_consented',
++          'summary': 'No privacy-related statements were found.',
++        };
++      },
++    );
++    final result = await service.analyzeDocument(
++      title: 'Screenshot / image',
++      kind: 'image',
++      text: 'This privacy policy says we collect your location.',
++      aiConsent: false,
++    );
++    expect(sentBody, isNotNull);
++    expect(sentBody!['ai_consent'], isFalse);
++    expect(sentBody!['consent'], isTrue);
++    expect(sentBody!['text'], contains('collect your location'));
++    expect(sentBody!.containsKey('installed_apps'), isFalse);
++    expect(result.aiStatus, 'not_consented');
++    expect(result.transmittedChars, 42);
++  });
++
++  test('analyze with Gemini consent sets ai_consent true', () async {
++    Map<String, dynamic>? sentBody;
++    final service = DocumentScannerService(
++      fetcher: (uri, body) async {
++        sentBody = body;
++        return <String, dynamic>{
++          'title': 'Document',
++          'kind': 'text',
++          'transmitted_chars': 10,
++          'findings': <dynamic>[],
++          'ai_status': 'available',
++          'summary': 'Reviewed.',
++        };
++      },
++    );
++    await service.analyzeDocument(
++      title: 'Document',
++      kind: 'text',
++      text: 'Some text.',
++      aiConsent: true,
++    );
++    expect(sentBody!['ai_consent'], isTrue);
++  });
++
++  test('oversized text is rejected before any request', () async {
++    var called = false;
++    final service = DocumentScannerService(
++      fetcher: (uri, body) async {
++        called = true;
++        return <String, dynamic>{};
++      },
++    );
++    expect(
++      () => service.analyzeDocument(
++        title: 'Document',
++        kind: 'text',
++        text: 'x' * 20001,
++        aiConsent: false,
++      ),
++      throwsA(isA<AppScannerException>()),
++    );
++    expect(called, isFalse);
++  });
++
++  test('empty text is rejected before any request', () async {
++    final service = DocumentScannerService();
++    expect(
++      () => service.analyzeDocument(
++        title: 'Document',
++        kind: 'text',
++        text: '   ',
++        aiConsent: false,
++      ),
++      throwsA(isA<AppScannerException>()),
++    );
++  });
++
++  test('scan history is read from the channel', () async {
++    final service = DocumentScannerService();
++    final history = await service.getHistory();
++    expect(history.length, 1);
++    expect(history.first.kind, 'image');
++    expect(history.first.title, 'Screenshot / image');
++  });
++
++  test('document analysis result parses findings', () {
++    final result = DocumentAnalysisResult.fromMap(<String, dynamic>{
++      'title': 'PDF document',
++      'kind': 'pdf',
++      'transmitted_chars': 120,
++      'findings': <dynamic>[
++        {
++          'title': 'The document mentions tracking',
++          'severity': 'medium',
++          'kind': 'potential',
++          'detail': 'Tracking words found.',
++          'evidence': <dynamic>['we track your usage'],
++          'source': 'local',
++        },
++      ],
++      'ai_status': 'disabled',
++      'summary': 'Found 1 privacy point.',
++    });
++    expect(result.findings.length, 1);
++    expect(result.findings.first.isGemini, isFalse);
++    expect(
++      result.aiStatusLabel,
++      contains('local findings only'),
++    );
++  });
++}
+diff --git a/mobile/test/permission_categorizer_test.dart b/mobile/test/permission_categorizer_test.dart
+index ef982f6..349408c 100644
+--- a/mobile/test/permission_categorizer_test.dart
++++ b/mobile/test/permission_categorizer_test.dart
+@@ -30,6 +30,28 @@ void main() {
+       );
+     });
+ 
++    test('foreground-service permissions are a capability, not data access', () {
++      // inDrive case: FOREGROUND_SERVICE_MICROPHONE contains
++      // "MICROPHONE" but must not be categorised as microphone.
++      expect(
++        categorizePermission('android.permission.FOREGROUND_SERVICE_MICROPHONE'),
++        PermissionCategory.foregroundService,
++      );
++      expect(
++        categorizePermission('android.permission.FOREGROUND_SERVICE_LOCATION'),
++        PermissionCategory.foregroundService,
++      );
++      expect(
++        categorizePermission('android.permission.FOREGROUND_SERVICE_CAMERA'),
++        PermissionCategory.foregroundService,
++      );
++      expect(PermissionCategory.foregroundService.isSensitive, isFalse);
++      expect(
++        PermissionCategory.foregroundService.title,
++        'Foreground service',
++      );
++    });
++
+     test('contacts, storage, notifications, phone, sms, calendar map', () {
+       expect(
+         categorizePermission('android.permission.READ_CONTACTS'),
+diff --git a/mobile/test/risk_scorer_test.dart b/mobile/test/risk_scorer_test.dart
+index 258e2dd..81a0427 100644
+--- a/mobile/test/risk_scorer_test.dart
++++ b/mobile/test/risk_scorer_test.dart
+@@ -59,9 +59,10 @@ void main() {
+     });
+ 
+     test('score is capped at 100', () {
++      // Every category at its weight, counted once per category:
++      // 15 + 12 + 12 + 12 + 10 + 10 + 8 + 8 + 6 + 4 + 2 + 1 = 100.
+       final score = scorePermissions([
+         perm('android.permission.ACCESS_FINE_LOCATION'),
+-        perm('android.permission.ACCESS_COARSE_LOCATION'),
+         perm('android.permission.CAMERA'),
+         perm('android.permission.RECORD_AUDIO'),
+         perm('android.permission.READ_CONTACTS'),
+@@ -70,16 +71,53 @@ void main() {
+         perm('android.permission.READ_EXTERNAL_STORAGE'),
+         perm('android.permission.BODY_SENSORS'),
+         perm('android.permission.READ_CALENDAR'),
++        perm('android.permission.UWB_RANGING'),
++        perm('android.permission.POST_NOTIFICATIONS'),
++        perm('android.permission.BLUETOOTH_CONNECT'),
+       ]);
+       expect(score.score, 100);
+       expect(score.level, RiskLevel.critical);
+     });
+ 
++    test('duplicate capability is counted once', () {
++      final score = scorePermissions([
++        perm('android.permission.ACCESS_FINE_LOCATION'),
++        perm('android.permission.ACCESS_COARSE_LOCATION'),
++      ]);
++      expect(score.score, 15);
++      expect(score.items[0].weight, 15);
++      expect(score.items[1].weight, 0);
++      expect(score.items[1].policyNote, contains('counted once'));
++    });
++
++    test('foreground-service permission is not data access', () {
++      final score = scorePermissions([
++        perm('android.permission.FOREGROUND_SERVICE_MICROPHONE',
++            protection: 'normal'),
++        perm('android.permission.FOREGROUND_SERVICE_LOCATION',
++            protection: 'normal'),
++      ]);
++      expect(score.score, 0);
++      expect(score.items[0].section, RiskSection.green);
++      expect(score.items[0].policyNote, contains('does not by itself'));
++    });
++
++    test('partial policy is unknown, not red', () {
++      final score = scorePermissions(
++        [perm('android.permission.ACCESS_FINE_LOCATION')],
++        policyText: 'We collect your name and email address only.',
++        policyAvailable: true,
++        policyComplete: false,
++      );
++      expect(score.items.single.section, RiskSection.grey);
++    });
++
+     test('policy explaining the purpose makes it orange', () {
+       final score = scorePermissions(
+         [perm('android.permission.ACCESS_FINE_LOCATION')],
+         policyText: 'We collect your location to show nearby places.',
+         policyAvailable: true,
++        policyComplete: true,
+       );
+       expect(score.items.single.section, RiskSection.orange);
+       expect(score.items.single.policyExplains, isTrue);
+@@ -90,6 +128,7 @@ void main() {
+         [perm('android.permission.ACCESS_FINE_LOCATION')],
+         policyText: 'We collect your name and email address only.',
+         policyAvailable: true,
++        policyComplete: true,
+       );
+       expect(score.items.single.section, RiskSection.red);
+       expect(score.items.single.policyExplains, isFalse);
+@@ -124,5 +163,26 @@ void main() {
+       expect(result.grantedCount, 3);
+       expect(result.deniedCount, 1);
+     });
++
++    test('foreground-service counts are separated from data access', () {
++      final result = PermissionResult(
++        packageName: 'com.example.test',
++        appName: 'Test App',
++        permissions: [
++          perm('android.permission.ACCESS_FINE_LOCATION'),
++          perm('android.permission.RECORD_AUDIO'),
++          perm('android.permission.FOREGROUND_SERVICE_MICROPHONE',
++              protection: 'normal'),
++          perm('android.permission.FOREGROUND_SERVICE_LOCATION',
++              protection: 'normal'),
++        ],
++      );
++      // inDrive case: foreground-service microphone/location must
++      // not be reported as microphone/location access granted.
++      expect(result.foregroundServiceCount, 2);
++      expect(result.foregroundServiceGrantedCount, 2);
++      expect(result.runtimeDataAccessGrantedCount, 2);
++      expect(result.dangerousGrantedCount, 2);
++    });
+   });
+ }

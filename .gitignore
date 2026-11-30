@@ -6,7 +6,7 @@ mobile/.dart_tool/
 mobile/build/
 mobile/android/local.properties
 
-# Secrets and credentials
+# Secrets and credentials — never commit these.
 **/.env.*
 !**/.env.example
 **/*.pem
@@ -14,10 +14,9 @@ mobile/android/local.properties
 **/*.jks
 **/*.keystore
 **/key.properties
+
 # Generated files
 **/.gradle/
-**/.dart_tool/
-**/build/
 **/*.pyc
 **/*.apk
 **/*.aab

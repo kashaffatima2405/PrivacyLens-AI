@@ -1,8 +1,8 @@
 name: privacylens
-description: "PrivacyLens AI — Phase 3: fixed monitoring notifications, diagnostics, and autonomous policy discovery."
+description: "PrivacyLens AI — Premium Edition: premium command-center UI, original brand identity, Privacy Radar, Privacy X-Ray, Privacy Passport, Lens AI guardian, centralized VoiceController, natural Urdu voice, multilingual UI (EN/UR), light lavender theme."
 # Prevent accidental publishing to pub.dev.
 publish_to: 'none'
-version: 0.3.0+3
+version: 0.7.0+7
 
 environment:
   sdk: ^3.13.0
@@ -22,3 +22,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/brand/logo.png
+    - assets/brand/logo_splash.png

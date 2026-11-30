@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../../data/models/discovery_result.dart';
 import '../../data/models/installed_app.dart';
 import '../../data/models/permission_result.dart';
@@ -320,10 +321,55 @@ class _PolicyDiscoveryScreenState extends State<PolicyDiscoveryScreen> {
                 style: theme.textTheme.bodySmall,
               ),
             ],
+            if (doc.retrievedAt != null) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                'Retrieved: ${doc.retrievedAt}',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (title == 'Data Safety' &&
+                doc.dataSafetyCategories.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              const Text(
+                'Data categories mentioned:',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final category in doc.dataSafetyCategories)
+                    Chip(label: Text(category)),
+                ],
+              ),
+            ],
+            if (title == 'Data Safety') ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                'Encryption in transit: ${_boolLabel(doc.encryptionInTransit)}',
+              ),
+              Text(
+                'Data deletion requests: ${_boolLabel(doc.deletionSupported)}',
+              ),
+              Text('Tracking mentioned: ${_boolLabel(doc.tracking)}'),
+              const SizedBox(height: 4),
+              const Text(
+                'Data Safety is developer-declared, not an independent '
+                'security audit.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+              ),
+            ],
           ],
         ),
       ),
     );
+  }
+
+  static String _boolLabel(bool? value) {
+    if (value == null) return 'Not stated in what could be read';
+    return value ? 'Yes' : 'No';
   }
 
   Widget _stepTile(

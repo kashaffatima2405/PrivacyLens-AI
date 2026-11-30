@@ -1,0 +1,37 @@
+# Render blueprint for the PrivacyLens AI backend (Phase 8).
+#
+# What this is: a ready-to-use deployment definition for the
+# FastAPI backend on Render (free tier). Nothing has been
+# deployed with it — no URL exists until someone runs it.
+#
+# How to use it (see docs/DEPLOYMENT.md for the full steps):
+#   1. Push the project to GitHub (do NOT push .env or keys).
+#   2. In Render: New > Blueprint, pick the repo.
+#   3. Set GEMINI_API_KEY in the Render dashboard (it is marked
+#      sync: false here, so Render asks for it instead of
+#      reading it from this file).
+#   4. Render builds the Docker image from backend/Dockerfile
+#      and runs it. The service reports healthy on /health.
+#   5. Copy the public URL into the Flutter app with:
+#      flutter build apk --release \
+#        --dart-define=PRIVACYLENS_BACKEND_URL=https://<your-service>.onrender.com
+services:
+  - type: web
+    name: privacylens-backend
+    env: docker
+    dockerfilePath: ./backend/Dockerfile
+    # Context is the repo root: the Dockerfile copies
+    # backend/requirements.txt and backend/app.
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: PRIVACYLENS_PORT
+        value: "8000"
+      - key: PRIVACYLENS_RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: PRIVACYLENS_MAX_DOCUMENT_CHARS
+        value: "20000"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash

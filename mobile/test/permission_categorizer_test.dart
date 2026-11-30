@@ -30,6 +30,28 @@ void main() {
       );
     });
 
+    test('foreground-service permissions are a capability, not data access', () {
+      // inDrive case: FOREGROUND_SERVICE_MICROPHONE contains
+      // "MICROPHONE" but must not be categorised as microphone.
+      expect(
+        categorizePermission('android.permission.FOREGROUND_SERVICE_MICROPHONE'),
+        PermissionCategory.foregroundService,
+      );
+      expect(
+        categorizePermission('android.permission.FOREGROUND_SERVICE_LOCATION'),
+        PermissionCategory.foregroundService,
+      );
+      expect(
+        categorizePermission('android.permission.FOREGROUND_SERVICE_CAMERA'),
+        PermissionCategory.foregroundService,
+      );
+      expect(PermissionCategory.foregroundService.isSensitive, isFalse);
+      expect(
+        PermissionCategory.foregroundService.title,
+        'Foreground service',
+      );
+    });
+
     test('contacts, storage, notifications, phone, sms, calendar map', () {
       expect(
         categorizePermission('android.permission.READ_CONTACTS'),

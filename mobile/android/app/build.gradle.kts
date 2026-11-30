@@ -61,4 +61,7 @@ dependencies {
     // 2.10.0 is the stable release that targets API 36-era tooling;
     // no other new Android dependency was added.
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    // Phase 5: on-device OCR for the screenshot / PDF scanner.
+    // The bundled Latin text model runs fully offline on the phone.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

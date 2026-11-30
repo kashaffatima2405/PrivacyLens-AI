@@ -4,6 +4,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../models/installed_app.dart';
 import '../models/monitoring_status.dart';
+import '../models/notification_channel_state.dart';
 
 /// Thin wrapper around the Kotlin monitoring methods on the same
 /// MethodChannel. No UI, no decisions — the native side owns the
@@ -167,6 +168,58 @@ class MonitoringService {
       return null;
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  /// The notification channel state (Phase 4): whether
+  /// notifications are granted, the channel importance, and
+  /// whether a heads-up banner can be shown. Returns null when
+  /// the native side cannot answer (old build, no channel).
+  Future<NotificationChannelState?> notificationChannelState() async {
+    try {
+      final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        AppConstants.methodGetNotificationChannelState,
+      );
+      if (result == null) return null;
+      return NotificationChannelState.fromMap(
+        result.map((key, value) => MapEntry(key.toString(), value)),
+      );
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Opens Android Settings for this app's notification channel,
+  /// so the user can turn banners back on. PrivacyLens cannot
+  /// raise a channel's importance itself.
+  Future<bool> openNotificationSettings() async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        AppConstants.methodOpenNotificationSettings,
+      );
+      return result ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Records that the user already decided about a package
+  /// (answered the consent dialog either way, or tapped Not now).
+  /// Best-effort: a failure here never blocks the UI.
+  Future<void> recordScanDecision(String packageName) async {
+    try {
+      await _channel.invokeMethod<void>(
+        AppConstants.methodRecordScanDecision,
+        <String, dynamic>{AppConstants.argPackageName: packageName},
+      );
+    } on PlatformException {
+      // Best-effort only.
+    } on MissingPluginException {
+      // Best-effort only.
     }
   }
 }

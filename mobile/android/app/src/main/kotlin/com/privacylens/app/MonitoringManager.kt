@@ -82,6 +82,7 @@ object MonitoringManager {
     const val KEY_LAST_NOTIFICATION_ERROR = "lastNotificationError"
     const val KEY_LAST_RECEIVER_EVENT = "lastReceiverEvent"
     const val KEY_LAST_WORK_RUN = "lastWorkRunIso"
+    const val KEY_DECIDED = "decided"
 
     const val PERIODIC_WORK_NAME = "privacylens_new_app_check"
     const val NOTIFICATION_CHANNEL_ID = "privacylens_new_apps"
@@ -223,6 +224,24 @@ object MonitoringManager {
             .apply()
     }
 
+    /**
+     * Records that the user already decided about a package —
+     * they tapped "Check this app" and answered the consent dialog
+     * (either way), or they tapped "Not now" on its notification.
+     * A decided package is never notified about or prompted for
+     * again, even if the notified set is reset. This is what stops
+     * repeated consent prompts after a decision.
+     */
+    fun recordScanDecision(context: Context, packageName: String) {
+        val decided = prefs(context).getStringSet(KEY_DECIDED, emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        decided.add(packageName)
+        prefs(context).edit().putStringSet(KEY_DECIDED, decided).apply()
+    }
+
+    fun hasScanDecision(context: Context, packageName: String): Boolean =
+        prefs(context).getStringSet(KEY_DECIDED, emptySet())?.contains(packageName) == true
+
     fun recordWorkRun(context: Context) {
         prefs(context).edit().putString(KEY_LAST_WORK_RUN, nowIso()).apply()
     }
@@ -265,7 +284,9 @@ object MonitoringManager {
         val newApps = mutableListOf<SnapshotApp>()
         for (app in current) {
             val previous = snapshot[app.packageName]
-            if (previous == null && !notified.contains(app.packageName)) {
+            if (previous == null && !notified.contains(app.packageName) &&
+                !hasScanDecision(context, app.packageName)
+            ) {
                 newApps.add(app)
             }
             // Same package, different version = update: no notification,
@@ -291,10 +312,23 @@ object MonitoringManager {
         }
         // Removed apps drop out of the snapshot automatically,
         // because saveSnapshot() writes only the current list.
+        // They are also removed from the notified/decided sets, so
+        // a later REINSTALL is treated as a fresh install and can
+        // notify again (Phase 4-corrections: previously a removed
+        // app stayed in "notified", so reinstalling it silently
+        // produced no notification).
+        val currentNames = current.map { it.packageName }.toSet()
+        val prunedNotified = notified.filter { it in currentNames }.toSet()
+        val decided = prefs(context).getStringSet(KEY_DECIDED, emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        val prunedDecided = decided.filter { it in currentNames }.toSet()
         // The snapshot is saved AFTER the notification attempt, so
         // a failed delivery cannot silently consume a detection.
         saveSnapshot(context, current)
-        prefs(context).edit().putStringSet(KEY_NOTIFIED, notified).apply()
+        prefs(context).edit()
+            .putStringSet(KEY_NOTIFIED, prunedNotified)
+            .putStringSet(KEY_DECIDED, prunedDecided)
+            .apply()
         return newApps
     }
 
@@ -311,6 +345,7 @@ object MonitoringManager {
         val notified = prefs(context).getStringSet(KEY_NOTIFIED, emptySet())?.toMutableSet()
             ?: mutableSetOf()
         if (notified.contains(packageName)) return null
+        if (hasScanDecision(context, packageName)) return null
         val app = readCurrentApps(context).firstOrNull { it.packageName == packageName }
             ?: return null
         recordDetected(context, app)
@@ -333,6 +368,20 @@ object MonitoringManager {
 
     fun handleRemovedPackage(context: Context, packageName: String) {
         recordReceiverEvent(context, "PACKAGE_REMOVED $packageName")
+        // Clear the decision state for the removed app, so a later
+        // reinstall is a fresh install: it can notify again and the
+        // user is asked again. The old decision was about the
+        // install that is now gone.
+        val notified = prefs(context).getStringSet(KEY_NOTIFIED, emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        val decided = prefs(context).getStringSet(KEY_DECIDED, emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        notified.remove(packageName)
+        decided.remove(packageName)
+        prefs(context).edit()
+            .putStringSet(KEY_NOTIFIED, notified)
+            .putStringSet(KEY_DECIDED, decided)
+            .apply()
         val snapshot = loadSnapshot(context)
         if (!snapshot.containsKey(packageName)) return
         saveSnapshot(context, readCurrentApps(context))
@@ -361,6 +410,9 @@ object MonitoringManager {
             "lastNotificationError" to p.getString(KEY_LAST_NOTIFICATION_ERROR, null),
             "lastReceiverEvent" to p.getString(KEY_LAST_RECEIVER_EVENT, null),
             "lastWorkRunIso" to p.getString(KEY_LAST_WORK_RUN, null),
+            "channelId" to NotificationHelper.HIGH_CHANNEL_ID,
+            "channelImportance" to NotificationHelper.channelImportance(context),
+            "headsUpAvailable" to NotificationHelper.headsUpAvailable(context),
         )
     }
 }

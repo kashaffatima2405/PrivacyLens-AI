@@ -1,152 +1,150 @@
-# PrivacyLens AI — Phase 3
+# PrivacyLens AI
 
-> **Phase 3, 2026-11-28.** Phase 2 was verified by Muhammad on his Samsung SM-A065F (Android 16, API 36): `flutter analyze` zero errors / zero warnings / one info lint, `flutter test` 46/46 passed, APK built and installed, monitoring enabled, notification permission enabled. **One real failure was reported: a newly installed app appeared in the list but no notification appeared.** This ZIP fixes that monitoring failure and adds Phase 3 policy discovery. No Gemini, no live screen capture.
->
-> **Your local corrections are preserved:** Java 21 (not Java 25) to run Gradle, NDK 28.2.13676358 pinned in `app/build.gradle.kts`, Android SDK `E:\Sdk`, Flutter `C:\flutter`, and `android.permission.INTERNET` in `AndroidManifest.xml` for Dart VM debugging. **NewAppReceiver stays `android:exported="false"`** — see the monitoring fix below for why that matters.
+<img src="mobile/assets/brand/logo.png" width="120" alt="PrivacyLens AI logo — shield, lens aperture and padlock in a cyan-to-violet gradient">
 
-## What Phase 3 fixes and adds
+**See the Risk. Hear the Truth. Stay in Control.**
 
-**Part A — Monitoring notification fix (the reported failure)**
+**A proactive Android privacy guardian — see what your apps can access, check what their policies actually say, and get evidence-based advice before you tap "Allow".**
 
-Why the notification did not appear, after investigating the Phase 2 code:
-1. The manifest receiver was changed locally to `android:exported="false"`. A manifest receiver with `exported="false"` only receives intents from the same app — it does **not** receive the system's `PACKAGE_ADDED` broadcast. That is an Android platform rule, not a code bug, and it cannot be bypassed without `exported="true"` (forbidden by you) or a foreground service (also forbidden by you).
-2. There was no app-resume check: only Settings > "Check now" compared the snapshot. Opening the app showed the new app in the list but never compared the snapshot, so no notification was produced until WorkManager ran (up to 15 minutes later).
-3. The old code saved the snapshot and marked the app as notified **before** attempting the notification. If the notification was dropped, the app was lost forever.
+**Premium Competition Edition (0.7.0+7)** — a full product redesign on the same working core: original branding, a Privacy Command Center home, Privacy Radar, Privacy X-Ray, Privacy Passport, the Lens AI assistant, Privacy Transformation (before/after), one centralized voice controller with natural Pakistani Urdu, and full English/Urdu UI with right-to-left support. See `docs/BRAND.md` and `docs/CHANGELOG.md`. The six visual reference images for this edition were not received in the chat, so the design follows the brief's detailed written specification — see `docs/LIMITATIONS.md`.
 
-What changed:
-- Package broadcasts are now registered **dynamically** in `PrivacyLensApplication` (`RECEIVER_EXPORTED`, while the process is alive), so installs are caught live while PrivacyLens is open or running in the background. The manifest receiver stays `exported="false"` and handles **only** the internal "Not now" action, which arrives as an explicit broadcast from our own PendingIntent and works with `exported="false"`. Do NOT add `PACKAGE_*` actions back to the manifest — they would silently never fire.
-- **App-resume check:** every time you open PrivacyLens (or it comes back to the foreground), it compares the installed list with its snapshot and alerts for any app it missed. A normal list refresh never touches the snapshot, so a refresh can never mark a new app as seen before notification processing.
-- Notification is attempted **first**; only a successfully shown notification marks the app as notified. A failed delivery is recorded and the app is retried on the next check.
-- **Settings > Monitoring diagnostics** shows: monitoring on/off, notification permission, last successful check, last new app found, last install event seen, last background check run, and any notification delivery error.
-- **Honest limit, still in force:** while PrivacyLens is force-stopped, no notification can appear — Android blocks install events and background work until you open the app again. The resume check is what catches it then. There is no foreground service and no persistent monitoring.
+Built for the Agents of Change Buildathon. Flutter · Dart · Kotlin · FastAPI · Python 3.12 · Google Gemini AI (official `google-genai` SDK).
 
-**Part B — Policy discovery (Phase 3)**
+---
 
-- From the permission screen, **Find Privacy Policy and Terms** asks your permission first (it states exactly what will be sent: this one app's name and package name — never your installed-app list), then the backend looks up the official Play Store listing, the Privacy Policy, the Terms and Conditions, and the Data Safety section.
-- The investigation screen shows the real steps — checking permissions, finding official information, finding Privacy Policy, finding Terms, checking Data Safety, preparing the report — with each step's real status: **Confirmed / Not confirmed / Not found / Partly read**. While the backend is working it shows one honest "Contacting the backend…" state; it does not animate steps as if they were finishing.
-- Documents are verified only when their link was found on the official Play Store listing or the developer's own website **and** the document was actually read. Manual links and pasted text are always shown as "Not confirmed".
-- Manual fallback is built in: paste an official link or the document text when automatic discovery fails.
-- Data Safety is usually **Not found** here, honestly: the Play Store loads that section with JavaScript, which a static fetch cannot read. Open the Play Store listing on your phone for the full section.
+## The problem
 
-**Part C — Backend (Phase 3)**
+Every app on your phone asks for permissions — camera, microphone, location, contacts, files. Most people tap "Allow" without knowing what the app can actually do, and the privacy policy that is supposed to explain it is a wall of legal text nobody reads. When an app *does* ask for something sensitive, there is no easy way to check whether its own policy even mentions it.
 
-- FastAPI backend extended with `POST /discover` (plus the existing `GET /` and `GET /health`). Stateless: nothing is stored, no database, no files.
-- Modular services: `discovery/safe_fetch.py` (SSRF protection), `discovery/parser.py` (HTML text/links, standard library only), `discovery/verifier.py` (source verification), `discovery/discovery.py` (the investigation).
-- SSRF protection: only `https`, only port 443, no userinfo, no localhost, every resolved IP must be public (private / loopback / link-local including 169.254.169.254 are rejected), at most 3 redirects (each re-checked), 10 s timeout, 2 attempts, 2 MB cap with truncation reported.
-- The backend URL is configurable: Settings > Backend (policy checks). Default is `http://127.0.0.1:8000` for local testing. For a public setup, change it to your HTTPS address. **Note for local testing:** on your phone, `127.0.0.1` is the phone itself, not your laptop — use your laptop's Wi-Fi address (e.g. `http://192.168.1.5:8000`) in Settings, and start uvicorn with `--host 0.0.0.0` so the phone can reach it. See the backend section below.
+PrivacyLens AI makes that check for you, on your phone, in plain language — and it asks your permission before it looks at anything.
 
-**Not in Phase 3:** Gemini integration, risk reports, live screen capture / OCR. Do not expect those buttons or screens — they do not exist yet.
+## The solution
 
-**Part A — UI for ordinary users**
-- Bottom navigation: Home (dashboard) / Apps / Settings.
-- Home shows real counts: all apps, your apps, system apps — plus new-app alert status.
-- Apps tab shows **your apps by default**, with filters for System apps and All apps, search, refresh, loading and empty states.
-- Permission screen uses plain words: Total permissions, Permissions granted, Permissions not granted, Sensitive permissions. Permissions are grouped (Camera, Microphone, Location, Contacts, Photos & files, Notifications, Phone, Messages, Calendar, Body sensors, Internet, Other) based strictly on the real permission name, with a plain explanation of what each one allows and whether it is allowed.
-- Raw Android permission names live in an expandable **Advanced details** section.
-- The screen explains that sensitive permissions can be granted or not granted (the numbers overlap) and that asking for a sensitive permission does **not** mean an app is unsafe or malicious.
-- **Open this app in Android settings** button opens the app's system settings so you can review or revoke permissions yourself. PrivacyLens never changes another app's permissions.
+PrivacyLens AI is a proactive privacy guardian for Android:
 
-**Part B — Performance (the skipped frames)**
-- The list no longer loads 422 icons in one call. Icons load lazily, one visible row at a time, and are cached (max 200, oldest evicted first). Refresh clears the cache.
-- App metadata is cached in memory; tabs do not re-query PackageManager when you switch between them. Refresh is explicit.
-- List uses lazy `ListView.builder` with no keep-alive for off-screen rows.
-- All PackageManager work stays on a background thread in Kotlin. **No logs are suppressed** — if frames are still skipped, the logs will still show it. See `docs/PERFORMANCE.md` for what was done and what still needs real-device profiling (Android Studio Profiler / `flutter run --profile`).
+- **Real app inventory** — lists every installed app with its real icon, name, and system/user split, from Android's PackageManager. Nothing hardcoded.
+- **Consent-based permission scanning** — every scan starts with a plain-language consent dialog. Nothing is inspected without your approval.
+- **New-app detection** — when you install an app, a heads-up banner appears with **Check this app** / **Not now**. The app list refreshes automatically. No foreground service, no accessibility tricks, no battery drain.
+- **Autonomous policy discovery** — after consent, an agent finds the app's official Play Store listing, ranks candidate policy links, rejects platform documents that belong to someone else, and reads the real Privacy Policy, Terms, and Data Safety section.
+- **Deterministic privacy exposure score** — a 0–100 score from granted permissions only, weighted by category and aggregated by capability, with Low / Moderate / High / Critical levels and an evidence-completeness indicator. It is **not** a probability of hacking or theft.
+- **Agentic AI assessment** — a 12-stage workflow (identify → inspect → plan → discover → verify → compare → score → Gemini findings → validate → recommend) that adapts when a source fails, shows real progress, and validates every AI finding against the evidence before showing it.
+- **Document & screenshot scanner** — pick a screenshot, image, or PDF; text is read on the device (ML Kit OCR); review and edit it, then optionally analyse it with Gemini under a separate consent.
+- **Visual-first results (Phase 8)** — a big score ring, one-line verdicts, category chips with ON/OFF pills, and an "AI says" card. Long explanations live behind "View details" — the default view is a glance, not a paragraph.
+- **Bilingual explanations (Phase 8)** — summaries, verdicts, and voice output in English, Urdu (Urdu script), or Roman Urdu. Gemini can also answer in the same language. The setting is in Settings > Language & voice.
+- **Voice output (Phase 8)** — Listen buttons on result screens speak a concise summary in English or Urdu, using on-device Android text-to-speech. Voice commands ("Scan this app", "Explain in Urdu", "Open scanner", "Read summary") are a clearly-labelled beta: they use Android speech recognition on the phone and say so when unavailable.
+- **Insights tab (Phase 8)** — the privacy picture across every app you checked: average exposure, Low/Moderate/High/Critical distribution, most common access, and what is still unknown. History is stored only on the phone and can be cleared.
+- **Premium Edition (0.7.0)** — original logo (lens aperture + shield + padlock) on the launcher, splash, header, assistant, and notifications; midnight-navy design system with cyan–violet gradients and a light lavender theme; floating navigation with a central glowing **Scan** button; **Privacy Radar** (scanned apps as nodes on exposure rings); **Privacy X-Ray** (phone silhouette with permission-category nodes); **Privacy Passport** (a card per app, exportable as a reviewed image); **Lens**, the AI guardian, with named-app voice commands ("Scan Snapchat", "Check WhatsApp"); **Privacy Transformation** (before/after exposure when you revoke a permission and re-scan); **one VoiceController** for all speech (real Pause/Resume, Stop everywhere, no overlap); **natural Pakistani Urdu** via on-device `ur-PK` TTS with an honest Roman-Urdu fallback (see `docs/URDU_VOICE.md`); **English/Urdu UI** with right-to-left layouts; **Scanner Studio** (Screenshot / PDF / URL / Paste Text).
+- **Privacy-first by design** — the backend is stateless, stores nothing, never receives your installed-app list, and the Gemini key lives only in the backend environment.
 
-**Part C — Proactive new-app monitoring (off by default)**
-- Disabled by default. Turning it on shows an onboarding screen first, explaining what it detects and that everything stays on your phone.
-- Detection uses three layers: (1) Android install broadcasts (`PACKAGE_ADDED` / `REPLACED` / `REMOVED`), (2) a persistent local snapshot compared on every app resume / manual check, (3) WorkManager periodic check every 15 minutes (Android's minimum).
-- When a new app is found, a real notification shows its name with **Check this app** and **Not now**. Check this app opens PrivacyLens and shows the normal consent dialog for that app. Not now dismisses it and scans nothing.
-- Updates are not reported as new installs. A package already notified about is never notified again. Enabling monitoring takes a baseline snapshot first, so the 422 apps already on your phone are never reported as new.
-- Settings can turn monitoring off (stops the periodic work and cancels notifications), allow notifications (Android 13+ permission), check for new apps now, and mark all current apps as already seen.
-- No permission inspection and no data transmission happen before you approve a scan. App metadata stays on the device.
+## Who it is for
 
-**Not in Phase 2:** Gemini integration, policy / Terms discovery, risk reports, live screen capture / OCR. Do not expect those buttons or screens — they do not exist yet.
+Ordinary Android users who are not technical — the whole interface is written in plain language, with technical details kept behind expandable sections. It is also a working example for students and developers of consent-based agents, on-device ML, and evidence-grounded AI.
 
-## Project structure
+## Key features
 
-```
-privacylens/
-  mobile/                  # Flutter app (Flutter 3.47.2, Dart 3.13.2)
-    lib/
-      main.dart
-      app.dart
-      core/
-        constants/app_constants.dart   # MethodChannel contract
-        errors/app_exception.dart
-        theme/app_theme.dart           # dark navy / teal, accessible
-        utils/
-          app_filter.dart              # pure search logic
-          permission_categorizer.dart  # permission -> plain group
-          permission_explainer.dart    # plain explanation per permission
-          installation_detector.dart   # pure new-install detection
-      data/
-        models/                        # InstalledApp, AppPermission, PermissionResult, MonitoringStatus, DiscoveryResult
-        services/
-          app_scanner_service.dart     # MethodChannel wrapper
-          app_icon_cache.dart          # lazy icon cache (Part B)
-          monitoring_service.dart      # monitoring channel wrapper
-          policy_discovery_service.dart # POST /discover, backend URL (Phase 3)
-        repositories/app_repository.dart  # list cache + monitoring
-      presentation/
-        app_shell.dart                 # Home / Apps / Settings, loads apps once, resume check (Phase 3)
-        load_state.dart
-        screens/
-          home_screen.dart             # dashboard
-          apps_screen.dart             # Your / System / All filters
-          settings_screen.dart         # monitoring, diagnostics, backend URL, limits
-          permission_detail_screen.dart # categories, Advanced details, Open settings, Find policy
-          policy_discovery_screen.dart # investigation steps + manual fallback (Phase 3)
-        widgets/                       # app tile (lazy icon), consent, permission tile, onboarding, discovery consent
-    android/
-      app/src/main/AndroidManifest.xml # INTERNET + POST_NOTIFICATIONS + NewAppReceiver
-      app/src/main/kotlin/com/privacylens/app/
-        MainActivity.kt                # stores notification Scan Now package
-        PrivacyLensApplication.kt      # dynamic package receiver + WorkManager re-schedule (Phase 3)
-        BackendSettings.kt             # backend URL storage (Phase 3)
-        AppScannerPlugin.kt            # PackageManager bridge + monitoring + backend URL methods
-        MonitoringManager.kt           # local snapshot, WorkManager scheduling
-        NotificationHelper.kt          # new-app notification + actions
-        NewAppReceiver.kt              # install broadcasts + Not now action
-        NewAppCheckWorker.kt           # WorkManager periodic check
-      settings.gradle.kts / app/build.gradle.kts  # AGP 8.13.2, Kotlin 2.2.20, NDK 28.2.13676358, WorkManager 2.10.0
-    test/                  # 11 test files (see docs/TEST_RESULTS.md)
-    pubspec.yaml           # NO third-party Dart dependencies
-  backend/                 # FastAPI, Python 3.12 — Phase 3: POST /discover
-    app/main.py            # GET /, GET /health, POST /discover
-    app/discovery/         # safe_fetch, parser, verifier, discovery, models
-    tests/                 # test_health, test_discovery, test_safe_fetch, test_parser_verifier
-  docs/
-    ARCHITECTURE.md
-    LIMITATIONS.md
-    PERFORMANCE.md         # Part B: what was optimised, what needs profiling
-    MONITORING.md          # Part C: how detection works and its limits
-    PHASE3_TESTING_CHECKLIST.md
-    TEST_RESULTS.md        # actual results run here + what was NOT run here
+| Area | What it does |
+| --- | --- |
+| App inventory | Real PackageManager data, user/system/all filters, search, lazy icons, refresh |
+| Permission scanning | Real granted/requested state, plain-language groups, Advanced details, "Open in Android settings" |
+| Monitoring | Install/update/remove detection, heads-up banner, resume + 15-minute fallback checks, diagnostics, no repeated prompts after a decision |
+| Policy discovery | Ranked candidate links, platform-document rejection, developer-website fallback, verified / partial / unverified / irrelevant / unavailable statuses |
+| Risk dashboard | Circular 0–100 gauge, Red/Orange/Green/Grey sections, per-permission facts, evidence completeness |
+| Agentic assessment | 12 real stages, deterministic score, Gemini findings validated against evidence, local analysis always available |
+| Scanner | Image + PDF on-device OCR, URL / pasted-text check, separate Gemini consent, local scan history with clear-history |
+| Bilingual + voice | Explanations in English / Urdu / Roman Urdu; Listen buttons (TTS) on result screens; voice commands beta (on-device speech recognition) |
+| Insights | Average exposure, risk distribution, most common access, unknown-policy count — from local scan history only |
+| Privacy & security | Backend-only Gemini key, SSRF-safe fetching, rate limiting, no database, no tracking, no inventory upload |
+
+## Technology stack
+
+- **Flutter 3.47.2 / Dart 3.13.2** — Android app, dark navy + teal UI, zero third-party Dart packages.
+- **Kotlin** — PackageManager inspection, dynamic install broadcasts, WorkManager, ML Kit OCR, PdfRenderer, system file picker, on-device text-to-speech and speech recognition (Phase 8).
+- **FastAPI / Python 3.12** — stateless backend: discovery, risk scoring, assessment, document analysis, Gemini client.
+- **Google Gemini API** — official `google-genai` SDK 1.52.0, structured JSON output, backend only, model configurable (`GEMINI_MODEL`, default `gemini-2.5-flash`).
+- **ML Kit text recognition 16.0.1** — on-device OCR, bundled model, no network.
+- **Docker** — production backend image (`python:3.12-slim`).
+
+## System architecture
+
+```mermaid
+flowchart TB
+    subgraph Phone["Android phone (Samsung SM-A065F, API 36)"]
+        UI["Flutter UI<br/>Home / Apps / Scanner / Settings"]
+        KC["Kotlin bridge<br/>PackageManager · broadcasts<br/>WorkManager · ML Kit OCR · PdfRenderer"]
+        UI --> KC
+    end
+    subgraph Backend["FastAPI backend (stateless, no database)"]
+        D["Discovery<br/>ranked links · SSRF-safe fetch<br/>verify · Data Safety"]
+        R["Risk scorer<br/>deterministic 0-100"]
+        A["Assessment<br/>evidence gating · Gemini validation"]
+        S["Document analysis<br/>keyword rules · Gemini"]
+        RL["Rate limit<br/>60 POST/min per IP"]
+    end
+    UI -->|one app only, after consent| D
+    UI -->|one app only, after consent| A
+    UI -->|reviewed text only, after consent| S
+    D --> R
+    A --> R
+    A -->|official google-genai SDK| G["Google Gemini API"]
+    S -->|official google-genai SDK| G
+    KC -.->|"install / remove events"| UI
 ```
 
-## Environment this was built for
+> The Flutter app never sends the installed-app list. Each backend request carries one selected app (or one reviewed document), only after the user approves it. The backend stores nothing.
 
-- Windows 11, Flutter 3.47.2, Dart 3.13.2, Android Studio, Android SDK `E:\Sdk`, Build Tools 36.0.0, Java 21, Python 3.12.10, Git 2.56.0, NDK 28.2.13676358
-- Test device: Samsung SM-A065F, Android 16, API 36, ARM64, wireless ADB connected
-- Package: `com.privacylens.app`, channel: `com.privacylens/app_scanner`
+## Agentic workflow
 
-## Install — Windows PowerShell, one command at a time
+```mermaid
+flowchart LR
+    S1["1. Identify app"] --> S2["2. Inspect permissions"]
+    S2 --> S3["3. Plan investigation"]
+    S3 --> S4["4. Discover official sources"]
+    S4 --> S5["5. Retrieve evidence"]
+    S5 --> S6["6. Verify identity & completeness"]
+    S6 --> S7["7. Compare with policy"]
+    S7 --> S8["8. Calculate exposure"]
+    S8 --> S9["9. Gemini findings"]
+    S9 --> S10["10. Validate findings"]
+    S10 --> S11["11. Recommend actions"]
+    S11 --> S12["12. Request more info if evidence is thin"]
+    S4 -.->|"source fails: next candidate"| S4
+    S6 -.->|"document irrelevant: excluded"| S7
+```
 
-### 0. Java 21 (preserved fix — do this first)
+Each stage shows a real status (pending / running / done / failed / skipped) and updates only when its step actually finishes. A failed source is retried with the next candidate, not faked as done. See `docs/AGENTIC_WORKFLOW.md`.
 
-Gradle must run with **Java 21, not Java 25**. In each PowerShell window before `flutter run`:
+## Privacy and security design
+
+- **Consent for everything.** Scanning, policy discovery, AI analysis, and document analysis each need their own explicit approval. The notification is the prompt — it never scans by itself.
+- **Backend-only Gemini key.** `GEMINI_API_KEY` comes from the environment only. It is never in source code, the APK, the repository, logs, or API responses. `GET /health` reports only "configured" / "not configured".
+- **No inventory upload.** The backend rejects any `installed_apps` field (HTTP 422). There is no database, no login, no cloud profile.
+- **SSRF-safe fetching.** HTTPS only, port 443 only, no userinfo, no localhost, every resolved IP must be public (re-checked on every redirect), 10 s timeout, 2 attempts, 2 MB cap.
+- **Evidence you can check.** Every document shows its source URL, verification status, and retrieval time. Unverified documents are labelled unverified; platform documents for unrelated apps are excluded as irrelevant; missing evidence stays unknown.
+- **Prompt-injection resistance.** Policy and document text is untrusted data, wrapped in delimiters, with instructions to ignore commands inside it. Gemini findings must cite evidence that actually appears in the verified evidence.
+- **Rate limiting.** 60 POST requests per minute per IP (configurable, `PRIVACYLENS_RATE_LIMIT_PER_MINUTE`).
+- **Honest disclosure.** Data sent to Gemini is processed by Google under Google's terms — PrivacyLens does not promise absolute confidentiality for cloud AI analysis. Local analysis is always available instead.
+
+See `docs/SECURITY_AND_PRIVACY.md`.
+
+## Installation — Windows PowerShell, one command at a time
+
+Tested on: Windows 11, Flutter 3.47.2 at `C:\flutter`, Android SDK at `E:\Sdk`, Java 21, Python 3.12.10, Samsung SM-A065F (Android 16, API 36).
+
+### 0. Java 21 (do this first, in each PowerShell window)
+
+Gradle must run with **Java 21, not Java 25**:
 
 ```powershell
 $env:JAVA_HOME="C:\Program Files\Java\jdk-21"
 java -version
 ```
 
-Adjust the path to your Java 21 install if it is different. `java -version` must show 21. If it shows 25, `flutter run` will fail the way it did in Phase 1.
+`java -version` must show 21.
 
-### 1. Backend (Phase 3 — run this first, policy checks need it)
+### 1. Backend (run this first — policy checks and AI assessment need it)
 
 ```powershell
-cd D:\PrivacyLens\privacylens\backend
+cd E:\Projects\PrivacyLens-AI-Final\privacylens\backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -154,28 +152,30 @@ pip install -r requirements-dev.txt
 python -m pytest tests -v
 ```
 
-Expected: **26 passed**. Then start the server:
+Expected: **92 passed**. Then start the server:
 
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-For the phone to reach the backend (policy checks from the phone), use your laptop's Wi-Fi address instead. Find it with `ipconfig` (look for the Wi-Fi IPv4 address, e.g. `192.168.1.5`), then:
+For the phone to reach the backend, use your laptop's Wi-Fi address instead. Find it with `ipconfig` (look for the Wi-Fi IPv4 address), then:
 
 ```powershell
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Then in PrivacyLens go to Settings > Backend (policy checks), set the address to `http://192.168.1.5:8000` (your real address, not this example), tap **Save address**, then **Test connection**. It must say the backend is reachable. If Windows Firewall asks, allow Python/uvicorn on the private network. `127.0.0.1` on the phone means the phone itself — it will never reach your laptop.
+Then in PrivacyLens go to Settings > Backend, set the address to `http://<your-Wi-Fi-IP>:8000` (your real address, not an example), tap **Save address**, then **Test connection**. It must say the backend is reachable. If Windows Firewall asks, allow Python/uvicorn on the private network. `127.0.0.1` on the phone means the phone itself — it will never reach your laptop.
+
+**Gemini (optional):** without a key the backend still works and returns the full local analysis. To enable Gemini, copy `backend\.env.example` to `backend\.env`, put your key from Google AI Studio in `GEMINI_API_KEY`, then restart uvicorn. Never paste the key in chat or commit the `.env` file. `GET /health` will say gemini "configured".
 
 ### 2. Flutter app
 
-Unzip to a short path with no spaces if possible, e.g. `D:\PrivacyLens\privacylens`.
+Unzip to a short path with no spaces if possible, e.g. `E:\Projects\PrivacyLens-AI-Final\privacylens`.
 
 Create `mobile\android\local.properties` from the example and check your paths:
 
 ```powershell
-cd D:\PrivacyLens\privacylens\mobile
+cd E:\Projects\PrivacyLens-AI-Final\privacylens\mobile
 Copy-Item android\local.properties.example android\local.properties
 notepad android\local.properties
 ```
@@ -211,41 +211,75 @@ If `flutter run` offers a device choice, pick the Samsung phone, not an emulator
 Release APK (only after the debug run works):
 
 ```powershell
-flutter build apk --debug
+flutter build apk --release
 ```
 
-The APK is at `mobile\build\app\outputs\flutter-apk\app-debug.apk`.
+The APK is at `mobile\build\app\outputs\flutter-apk\app-release.apk`. For a signed release, see `docs/DEPLOYMENT.md` (signing key setup — the key itself is never in the repo).
 
-**First run after updating from Phase 1:** uninstall the Phase 1 app from the phone first, or `flutter run` may keep the old build. Then install fresh.
+**First run after updating from Phase 3:** uninstall the Phase 3 app from the phone first, or `flutter run` may keep the old build. Then install fresh.
 
-## What to verify first on the phone
+## Demo (2 minutes)
 
-Full checklist: `docs/PHASE3_TESTING_CHECKLIST.md`. The must-pass checks are:
+See `docs/COMPETITION_SUBMISSION.md` for the full script. In short: install a small app → the heads-up banner appears → tap **Check this app** → consent → real permissions → privacy exposure dashboard → **Run full AI assessment** → the 12 stages run → Gemini findings with evidence → recommendations → then open the Scanner tab, pick a screenshot, and analyse it.
 
-1. Home shows real counts (422 total on your phone, split into your apps / system apps) and the three tabs work.
-2. Apps tab defaults to your apps; System and All filters change the list; search works.
-3. Tapping an app shows the plain-language consent dialog. **Not now** goes back and scans nothing.
-4. **Check this app** opens the permission screen with groups, plain labels, and Advanced details. Compare one app with Android Settings > Apps > that app > Permissions — granted / not-granted must match.
-5. **Open this app in Android settings** opens the system settings for that app. Changing a permission there, then re-checking in PrivacyLens, must show the new state.
-6. Monitoring stays **off** by default. Turning it on in Settings shows the onboarding first, then no notification for the apps already installed.
-7. Install a new app (any small app from the Play Store), wait for the notification, tap **Check this app** — it must open the consent dialog for that new app. Tap **Not now** on another new app — it must dismiss without scanning. Then check **Settings > Monitoring diagnostics**: it must show the last new app found and the last install event seen, with no notification error.
-8. Backend `/health` still returns `ok`.
-9. With the backend running and reachable from the phone, open an app, tap **Find Privacy Policy and Terms**, approve the consent dialog, and check the investigation screen: steps show real statuses, documents show their source URLs, and nothing is presented as confirmed unless it was found on an official page.
+## Testing results
 
-If any of those fails, stop and paste the exact error — do not approve the next phase yet.
+Automated tests actually run on this machine (Linux VM, Flutter 3.47.2, Python 3.12.3):
 
-## Android platform restrictions — read this
+- **Flutter: 152 passed, 0 failed** (118 Phase 8 baseline + 34 new Premium tests: Radar, X-Ray, Transformation, VoiceController, named-app commands, RTL, navigation). `flutter analyze`: 0 errors, 0 warnings, 1 informational lint (pre-existing).
+- **Backend: 92 passed, 0 failed.** `pip check`: clean.
+- **Backend: 92 passed, 0 failed.** `pip check` clean.
+- **Total: 244 passed.**
 
-Android 11+ limits which installed apps an app can see. This build declares `QUERY_ALL_PACKAGES` for the sideload demo, plus a `<queries>` launcher-intent fallback. Google Play requires a Permissions Declaration Form for `QUERY_ALL_PACKAGES` and review takes days — Play Store is **not** the deployment path. New-app alerts are limited too: if PrivacyLens is force-stopped, Android delivers no install events and runs no periodic check until you open the app again, and the periodic check runs about every 15 minutes at most. Full details: `docs/LIMITATIONS.md` and `docs/MONITORING.md`. The app shows these limits in Settings.
+Physical-device results (Samsung SM-A065F, Android 16, API 36) are in `docs/TEST_RESULTS.md` and `docs/FINAL_TESTING_CHECKLIST.md`. They cover the Phase 4 verification (app inventory, permission scanning, dashboard, 12-stage workflow, live Gemini), the Phase 7 checks (heads-up banner, auto-refresh, scanner OCR, reinstall notification), the Phase 8 checks (voice output, bilingual summaries, voice commands beta, Insights tab), and the Premium checks (launcher/splash icons, central Scan button, Radar, X-Ray, Passport export, Transformation, voice Stop/Pause, Urdu fallback, RTL). No APK build, device run, live API call, or deployment is claimed here unless it was actually run — see `docs/TEST_RESULTS.md` for exactly what was and was not run on this machine.
 
-## Privacy — Phase 3
+## Screenshots
 
-- No scan without explicit consent, per app. Monitoring alerts never scan by themselves.
-- Only permission names and their granted state are read, on-device, via PackageManager.
-- The installed-app snapshot for monitoring is kept in SharedPreferences on the phone only. No files, photos, messages, contacts or location are read. No data leaves the phone — except one thing, and only after you approve it: a policy check sends **only that one app's name and package name** to the backend you configured in Settings. Your installed-app list is never sent. The backend stores nothing.
-- No API keys anywhere. Gemini (official `google-genai` SDK, backend only) is not in this phase.
-- No auth, no database, no scan history in this phase.
+> Real screenshots are supplied by the developer after physical-device testing. Placeholders:
 
-## Unresolved issues / limitations
+- `docs/screenshots/01-home-dashboard.png` — Home dashboard with app counts and alert status.
+- `docs/screenshots/02-apps-list.png` — Apps tab, user apps by default, with filters and search.
+- `docs/screenshots/03-permission-report.png` — Plain-language permission report with counts.
+- `docs/screenshots/04-risk-dashboard.png` — Circular 0–100 privacy exposure gauge.
+- `docs/screenshots/05-headsup-notification.png` — Heads-up banner for a newly installed app.
+- `docs/screenshots/06-assessment-stages.png` — 12-stage agentic workflow in progress.
+- `docs/screenshots/07-gemini-findings.png` — Gemini findings with evidence citations.
+- `docs/screenshots/08-scanner.png` — Scanner tab with an OCR'd screenshot and findings.
 
-See `docs/LIMITATIONS.md`, `docs/PERFORMANCE.md`, `docs/MONITORING.md`, and `docs/TEST_RESULTS.md`. In short: Flutter `analyze` / `test` results in `docs/TEST_RESULTS.md` are the ones actually obtained here; the real-device checks (including the frame-skipping measurement and the notification end-to-end test) must be run by you on the SM-A065F — they are not claimed as tested until you run them.
+## Current limitations
+
+- **Kotlin compilation / APK build were not run on this machine** (no Android SDK here). The Kotlin was checked by reading, by `flutter analyze`, and by tests — not by compiling. Build it on the laptop first; see `docs/FINAL_TESTING_CHECKLIST.md`.
+- **Heads-up banners** need the high-importance channel and the user's Android settings to allow banners. If the user lowers the channel, PrivacyLens cannot raise it back.
+- **While force-stopped**, Android delivers no install events and runs no periodic check until the app is opened again. The resume check catches it then.
+- **Data Safety** is only partly readable from the static Play page (Google loads it with JavaScript). The app reports partial availability honestly.
+- **Screen capture (MediaProjection) is not implemented** — it needs a foreground service and could not be made reliable in this version. Screenshots are the supported path.
+- **Gemini** needs a key and internet access. Without a key, or when rate-limited, the full local analysis is still returned.
+- **Play Store deployment is not the path** for this demo: `QUERY_ALL_PACKAGES` needs a Permissions Declaration Form and review takes days. Sideload the APK.
+
+Full list: `docs/LIMITATIONS.md`.
+
+## Future improvements
+
+- Live screen capture with MediaProjection (foreground service, explicit system consent).
+- Local scan history sync across the assessment (per-app history on the device).
+- More policy sources (developer websites with JavaScript-rendered pages).
+- Accessibility and language support (Urdu UI).
+- Play Store submission with the Permissions Declaration Form.
+
+## Documentation
+
+- `docs/ARCHITECTURE.md` — layers, channels, native details.
+- `docs/AGENTIC_WORKFLOW.md` — the 12-stage workflow, retries, stop conditions.
+- `docs/RISK_SCORING.md` — the deterministic score, weights, aggregation, evidence completeness.
+- `docs/SECURITY_AND_PRIVACY.md` — threat model, consent, secrets, Gemini data handling.
+- `docs/TEST_RESULTS.md` — exact automated results and what was not run here.
+- `docs/LIMITATIONS.md` — honest limits and unresolved items.
+- `docs/DEPLOYMENT.md` — Docker, production backend, release APK, signing.
+- `docs/FINAL_TESTING_CHECKLIST.md` — physical-device checklist with expected outputs.
+- `docs/CHANGELOG.md` — phase-wise changes and commit instructions.
+- `docs/COMPETITION_SUBMISSION.md` — submission content and the 2-minute demo script.
+- `docs/PERFORMANCE.md`, `docs/MONITORING.md` — performance work and monitoring design.
+
+## License
+
+MIT — see `LICENSE` (if present in the repository).

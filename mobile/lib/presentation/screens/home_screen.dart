@@ -1,16 +1,30 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_language.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/insights.dart';
+import '../../core/utils/risk_scorer.dart';
 import '../../data/models/installed_app.dart';
 import '../../data/models/monitoring_status.dart';
+import '../../data/models/scan_record.dart';
+import '../../data/services/scan_history_service.dart';
+import '../../data/services/voice_controller.dart';
+import '../../core/utils/voice_summary.dart';
 import '../load_state.dart';
+import '../widgets/brand_painters.dart';
+import '../widgets/app_icon_image.dart';
 import '../widgets/state_widgets.dart';
+import '../widgets/visual_widgets.dart';
 
-/// Home dashboard for ordinary users. Plain language, big cards,
-/// no technical jargon. Shows real counts from the loaded app list
-/// — nothing is invented, and no app is called safe or unsafe here.
-class HomeScreen extends StatelessWidget {
+/// Home — Privacy Command Center (Premium §5).
+///
+/// The first screen communicates the essentials within five
+/// seconds: brand, monitoring state, privacy overview from real
+/// scans, one Start button, three numbers, four quick actions,
+/// and the latest real scans. No long greetings, no paragraphs.
+class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.apps,
@@ -22,6 +36,12 @@ class HomeScreen extends StatelessWidget {
     required this.onRefresh,
     required this.onViewApps,
     required this.onGoToSettings,
+    required this.onGoToScanner,
+    required this.onGoToInsights,
+    required this.onOpenRadar,
+    required this.onAskLens,
+    required this.onAppTapped,
+    required this.voiceController,
   });
 
   final List<InstalledApp> apps;
@@ -33,232 +53,451 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onViewApps;
   final VoidCallback onGoToSettings;
+  final VoidCallback onGoToScanner;
+  final VoidCallback onGoToInsights;
+  final VoidCallback onOpenRadar;
+  final VoidCallback onAskLens;
+  final void Function(InstalledApp app) onAppTapped;
+  final VoiceController voiceController;
 
-  int get _userCount => apps.where((a) => !a.isSystemApp).length;
-  int get _systemCount => apps.where((a) => a.isSystemApp).length;
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final ScanHistoryService _history = ScanHistoryService();
+  InsightsSummary? _insights;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInsights();
+  }
+
+  Future<void> _loadInsights() async {
+    final records = await _history.getRecords();
+    if (mounted) setState(() => _insights = summarizeScans(records));
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('PrivacyLens AI'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh apps',
-            onPressed: state == AppLoadState.loading ? null : onRefresh,
+    return ListenableBuilder(
+      listenable: appLanguageNotifier,
+      builder: (context, _) {
+        final lang = appLanguageNotifier.value;
+        String ui(String key) => AppStrings.ui(key, lang);
+        return Scaffold(
+          body: SafeArea(
+            child: switch (widget.state) {
+              AppLoadState.loading => const LoadingState(
+                message: 'Loading your apps…',
+              ),
+              AppLoadState.error => ErrorState(
+                message: widget.errorMessage ?? 'Could not load apps.',
+                onRetry: widget.onRetry,
+              ),
+              AppLoadState.unsupported => ErrorState(
+                message: 'PrivacyLens needs Android 12 or newer.',
+                onRetry: widget.onRetry,
+              ),
+              AppLoadState.loaded => RefreshIndicator(
+                onRefresh: () async => widget.onRefresh(),
+                child: _CommandCenter(
+                  apps: widget.apps,
+                  monitoring: widget.monitoring,
+                  insights: _insights,
+                  deviceLabel: widget.deviceLabel,
+                  language: lang,
+                  ui: ui,
+                  voiceController: widget.voiceController,
+                  onViewApps: widget.onViewApps,
+                  onGoToSettings: widget.onGoToSettings,
+                  onGoToScanner: widget.onGoToScanner,
+                  onGoToInsights: widget.onGoToInsights,
+                  onOpenRadar: widget.onOpenRadar,
+                  onAskLens: widget.onAskLens,
+                  onAppTapped: widget.onAppTapped,
+                ),
+              ),
+            },
           ),
-        ],
-      ),
-      body: _buildBody(context),
+        );
+      },
     );
   }
+}
 
-  Widget _buildBody(BuildContext context) {
-    switch (state) {
-      case AppLoadState.loading:
-        return const LoadingState(message: 'Checking your apps…');
-      case AppLoadState.error:
-        return ErrorState(
-          message: errorMessage ?? 'Unknown error.',
-          onRetry: onRetry,
-        );
-      case AppLoadState.unsupported:
-        return EmptyState(
-          title: 'This phone is not supported',
-          message:
-              'PrivacyLens needs Android ${AppConstants.minSupportedSdk} '
-              '(Android 8.0) or later. This phone reported a lower version.',
-        );
-      case AppLoadState.loaded:
-        return _buildDashboard(context);
-    }
-  }
+class _CommandCenter extends StatelessWidget {
+  const _CommandCenter({
+    required this.apps,
+    required this.monitoring,
+    required this.insights,
+    required this.deviceLabel,
+    required this.language,
+    required this.ui,
+    required this.voiceController,
+    required this.onViewApps,
+    required this.onGoToSettings,
+    required this.onGoToScanner,
+    required this.onGoToInsights,
+    required this.onOpenRadar,
+    required this.onAskLens,
+    required this.onAppTapped,
+  });
 
-  Widget _buildDashboard(BuildContext context) {
-    final monitoringEnabled = monitoring?.enabled ?? false;
-    return RefreshIndicator(
-      onRefresh: () async => onRefresh(),
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text(
-            'Your phone at a glance',
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'See what your apps can access. You decide what to check.',
-            style: const TextStyle(color: AppTheme.textMuted, fontSize: 15),
-          ),
-          if (deviceLabel != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              deviceLabel!,
-              style: const TextStyle(color: AppTheme.textFaint, fontSize: 12),
+  final List<InstalledApp> apps;
+  final MonitoringStatus? monitoring;
+  final InsightsSummary? insights;
+  final String? deviceLabel;
+  final AppLanguage language;
+  final String Function(String key) ui;
+  final VoiceController voiceController;
+  final VoidCallback onViewApps;
+  final VoidCallback onGoToSettings;
+  final VoidCallback onGoToScanner;
+  final VoidCallback onGoToInsights;
+  final VoidCallback onOpenRadar;
+  final VoidCallback onAskLens;
+  final void Function(InstalledApp app) onAppTapped;
+
+  @override
+  Widget build(BuildContext context) {
+    final scanned = insights?.totalScanned ?? 0;
+    final needsAttention = insights?.needsAttentionCount ?? 0;
+    final average = insights?.averageScore ?? 0;
+    final monitoringOn = monitoring?.enabled ?? false;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: <Widget>[
+        _Header(
+          monitoringOn: monitoringOn,
+          language: language,
+          onGoToSettings: onGoToSettings,
+        ),
+        const SizedBox(height: 14),
+        _HeroCard(
+          monitoringOn: monitoringOn,
+          scanned: scanned,
+          average: average,
+          needsAttention: needsAttention,
+          totalApps: apps.length,
+          language: language,
+          ui: ui,
+          voiceController: voiceController,
+          onStartScan: onViewApps,
+          onOpenRadar: onOpenRadar,
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: StatCard(
+                label: ui('installedApps'),
+                value: '${apps.length}',
+                icon: Icons.apps,
+                color: AppTheme.electricCyan,
+                onTap: onViewApps,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: StatCard(
+                label: ui('reviewedApps'),
+                value: '$scanned',
+                icon: Icons.fact_check_outlined,
+                color: AppTheme.neonTurquoise,
+                onTap: onGoToInsights,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: StatCard(
+                label: ui('needsAttention'),
+                value: '$needsAttention',
+                icon: Icons.warning_amber_outlined,
+                color:
+                    needsAttention > 0
+                        ? AppTheme.riskHigh
+                        : AppTheme.riskLow,
+                onTap: onGoToInsights,
+              ),
             ),
           ],
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _StatCard(
-                  label: 'All apps',
-                  value: '${apps.length}',
-                  icon: Icons.apps,
+        ),
+        const SizedBox(height: 18),
+        SectionHeader(title: ui('quickActions')),
+        const SizedBox(height: 10),
+        GridView.count(
+          crossAxisCount: 4,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 0.82,
+          children: <Widget>[
+            _QuickAction(
+              icon: Icons.radar,
+              label: ui('privacyRadar'),
+              onTap: onOpenRadar,
+            ),
+            _QuickAction(
+              icon: Icons.document_scanner_outlined,
+              label: ui('scanDocument'),
+              onTap: onGoToScanner,
+            ),
+            _QuickAction(
+              icon: Icons.smart_toy_outlined,
+              label: ui('askLens'),
+              onTap: onAskLens,
+            ),
+            _QuickAction(
+              icon: Icons.assessment_outlined,
+              label: ui('privacyReport'),
+              onTap: onGoToInsights,
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        SectionHeader(title: ui('recentScans')),
+        const SizedBox(height: 10),
+        _RecentScans(
+          apps: apps,
+          ui: ui,
+          onAppTapped: onAppTapped,
+          onGoToApps: onViewApps,
+        ),
+        const SizedBox(height: 18),
+        const _ValueCards(),
+      ],
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  const _Header({
+    required this.monitoringOn,
+    required this.language,
+    required this.onGoToSettings,
+  });
+
+  final bool monitoringOn;
+  final AppLanguage language;
+  final VoidCallback onGoToSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        const LogoWidget(size: 42),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'PrivacyLens AI',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _StatCard(
-                  label: 'Your apps',
-                  value: '$_userCount',
-                  icon: Icons.person_outline,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _StatCard(
-                  label: 'System apps',
-                  value: '$_systemCount',
-                  icon: Icons.phone_android_outlined,
+              Text(
+                'See the Risk. Hear the Truth. Stay in Control.',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 10,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        monitoringEnabled
-                            ? Icons.notifications_active_outlined
-                            : Icons.notifications_off_outlined,
+        ),
+        _LanguageButton(language: language),
+        const SizedBox(width: 6),
+        IconButton(
+          icon: Icon(
+            monitoringOn
+                ? Icons.notifications_active_outlined
+                : Icons.notifications_off_outlined,
+            color:
+                monitoringOn
+                    ? AppTheme.neonTurquoise
+                    : AppTheme.textSecondary,
+          ),
+          tooltip:
+              monitoringOn
+                  ? AppStrings.ui('monitoringOn', language)
+                  : AppStrings.ui('monitoringOff', language),
+          onPressed: onGoToSettings,
+        ),
+      ],
+    );
+  }
+}
+
+class _LanguageButton extends StatelessWidget {
+  const _LanguageButton({required this.language});
+
+  final AppLanguage language;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<AppLanguage>(
+      icon: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppTheme.cardSurface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppTheme.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(Icons.language, size: 16, color: AppTheme.textSecondary),
+            const SizedBox(width: 4),
+            Text(
+              language == AppLanguage.english
+                  ? 'EN'
+                  : language == AppLanguage.urdu
+                  ? 'اردو'
+                  : 'Roman',
+              style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+      ),
+      tooltip: 'Language',
+      onSelected: (lang) => appLanguageNotifier.value = lang,
+      itemBuilder:
+          (context) => <PopupMenuEntry<AppLanguage>>[
+            for (final lang in AppLanguage.values)
+              PopupMenuItem<AppLanguage>(
+                value: lang,
+                child: Text(lang.label),
+              ),
+          ],
+    );
+  }
+}
+
+class _HeroCard extends StatelessWidget {
+  const _HeroCard({
+    required this.monitoringOn,
+    required this.scanned,
+    required this.average,
+    required this.needsAttention,
+    required this.totalApps,
+    required this.language,
+    required this.ui,
+    required this.voiceController,
+    required this.onStartScan,
+    required this.onOpenRadar,
+  });
+
+  final bool monitoringOn;
+  final int scanned;
+  final int average;
+  final int needsAttention;
+  final int totalApps;
+  final AppLanguage language;
+  final String Function(String key) ui;
+  final VoiceController voiceController;
+  final VoidCallback onStartScan;
+  final VoidCallback onOpenRadar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: AppTheme.glassDecoration(radius: 24),
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              ShieldHero(size: 110, monitoringOn: monitoringOn),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
                         color:
-                            monitoringEnabled
-                                ? AppTheme.tealBright
-                                : AppTheme.textMuted,
+                            monitoringOn
+                                ? AppTheme.riskLow.withValues(alpha: 0.15)
+                                : AppTheme.riskUnknown.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(20),
                       ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'New app alerts',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              monitoringEnabled
-                                  ? AppTheme.tealPrimary.withValues(alpha: 0.2)
-                                  : AppTheme.navySurfaceLight,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          monitoringEnabled ? 'On' : 'Off',
-                          style: TextStyle(
-                            color:
-                                monitoringEnabled
-                                    ? AppTheme.tealBright
-                                    : AppTheme.textMuted,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    monitoringEnabled
-                        ? 'PrivacyLens will tell you when a new app is installed, so you can check it if you want to.'
-                        : 'Turn on alerts in Settings and PrivacyLens will tell you when a new app is installed. Nothing is checked automatically.',
-                    style: const TextStyle(color: AppTheme.textMuted),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: onGoToSettings,
                       child: Text(
-                        monitoringEnabled
-                            ? 'Manage alerts in Settings'
-                            : 'Turn on new app alerts',
+                        monitoringOn
+                            ? ui('monitoringOn')
+                            : ui('monitoringOff'),
+                        style: TextStyle(
+                          color:
+                              monitoringOn
+                                  ? AppTheme.riskLow
+                                  : AppTheme.textSecondary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    Text(
+                      ui('privacyOverview'),
+                      style: const TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      scanned == 0
+                          ? '$totalApps apps on this phone — none checked yet.'
+                          : '$scanned checked · average $average/100'
+                              '${needsAttention > 0 ? ' · $needsAttention need attention' : ' · all clear so far'}',
+                      style: const TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'How it works',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 12),
-                  _StepRow(
-                    number: '1',
-                    text: 'Pick an app from your Apps list.',
-                  ),
-                  _StepRow(
-                    number: '2',
-                    text:
-                        'Choose “Check this app” only if you want to. Nothing happens without your say-so.',
-                  ),
-                  _StepRow(
-                    number: '3',
-                    text:
-                        'See, in plain words, what the app can access — and open its Android settings to change it yourself.',
-                  ),
-                ],
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _GradientButton(
+                  label: ui('startScan'),
+                  icon: Icons.shield_outlined,
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    onStartScan();
+                  },
+                ),
               ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: onViewApps,
-              icon: const Icon(Icons.apps),
-              label: const Text('View all your apps'),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.navySurface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF1E3A5F)),
-            ),
-            child: Text(
-              AppConstants.noMaliciousClaim,
-              style: const TextStyle(color: AppTheme.textMuted, fontSize: 13),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            AppConstants.visibilityNotice,
-            style: const TextStyle(color: AppTheme.textFaint, fontSize: 12),
+              const SizedBox(width: 10),
+              _ListenOverviewButton(
+                totalApps: totalApps,
+                scanned: scanned,
+                average: average,
+                needsAttention: needsAttention,
+                language: language,
+                voiceController: voiceController,
+              ),
+            ],
           ),
         ],
       ),
@@ -266,38 +505,47 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-class _StatCard extends StatelessWidget {
-  const _StatCard({
+class _GradientButton extends StatelessWidget {
+  const _GradientButton({
     required this.label,
-    required this.value,
     required this.icon,
+    required this.onTap,
   });
 
   final String label;
-  final String value;
   final IconData icon;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-        child: Column(
-          children: [
-            Icon(icon, color: AppTheme.tealBright, size: 28),
-            const SizedBox(height: 8),
-            Text(
-              value,
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 48,
+        decoration: BoxDecoration(
+          gradient: AppTheme.brandGradient,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: AppTheme.violet.withValues(alpha: 0.35),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
             ),
-            const SizedBox(height: 2),
+          ],
+        ),
+        alignment: Alignment.center,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(icon, color: Colors.white, size: 20),
+            const SizedBox(width: 8),
             Text(
               label,
-              style: const TextStyle(color: AppTheme.textMuted, fontSize: 13),
-              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 15,
+              ),
             ),
           ],
         ),
@@ -306,39 +554,246 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-class _StepRow extends StatelessWidget {
-  const _StepRow({required this.number, required this.text});
+class _ListenOverviewButton extends StatelessWidget {
+  const _ListenOverviewButton({
+    required this.totalApps,
+    required this.scanned,
+    required this.average,
+    required this.needsAttention,
+    required this.language,
+    required this.voiceController,
+  });
 
-  final String number;
-  final String text;
+  final int totalApps;
+  final int scanned;
+  final int average;
+  final int needsAttention;
+  final AppLanguage language;
+  final VoiceController voiceController;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: const BoxDecoration(
-              color: AppTheme.tealPrimary,
-              shape: BoxShape.circle,
+    return ListenableBuilder(
+      listenable: voiceController,
+      builder: (context, _) {
+        final speaking = voiceController.isSpeaking;
+        return GestureDetector(
+          onTap: () async {
+            HapticFeedback.lightImpact();
+            if (speaking || voiceController.isPaused) {
+              await voiceController.stop();
+              return;
+            }
+            final summary = buildOverviewVoiceSummary(
+              totalApps: totalApps,
+              scannedCount: scanned,
+              averageScore: average,
+              needsAttentionCount: needsAttention,
+              language: language.explanation,
+            );
+            final started = await voiceController.speak(
+              summary,
+              language: language.explanation,
+              label: 'Phone overview',
+            );
+            if (!started && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Voice output is not available right now.'),
+                ),
+              );
+            }
+          },
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: AppTheme.cardSurfaceLight,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.border),
             ),
-            alignment: Alignment.center,
-            child: Text(
-              number,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
+            child: Icon(
+              speaking ? Icons.stop : Icons.volume_up_outlined,
+              color:
+                  speaking ? AppTheme.riskHigh : AppTheme.neonTurquoise,
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 15))),
-        ],
+        );
+      },
+    );
+  }
+}
+
+class _QuickAction extends StatelessWidget {
+  const _QuickAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        onTap();
+      },
+      child: Container(
+        decoration: AppTheme.cardDecoration(),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                gradient: AppTheme.brandGradient,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: Colors.white, size: 20),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _RecentScans extends StatelessWidget {
+  const _RecentScans({
+    required this.apps,
+    required this.ui,
+    required this.onAppTapped,
+    required this.onGoToApps,
+  });
+
+  final List<InstalledApp> apps;
+  final String Function(String key) ui;
+  final void Function(InstalledApp app) onAppTapped;
+  final VoidCallback onGoToApps;
+
+  @override
+  Widget build(BuildContext context) {
+    final history = ScanHistoryService();
+    return FutureBuilder(
+      future: history.getRecords(),
+      builder: (context, snapshot) {
+        final records = snapshot.data ?? const <ScanRecord>[];
+        final seen = <String>{};
+        final shown = <ScanRecord>[];
+        for (final record in records) {
+          if (seen.contains(record.packageName)) continue;
+          seen.add(record.packageName);
+          shown.add(record);
+          if (shown.length >= 3) break;
+        }
+        if (shown.isEmpty) {
+          return Container(
+            padding: const EdgeInsets.all(16),
+            decoration: AppTheme.cardDecoration(),
+            child: Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.radar,
+                  color: AppTheme.electricCyan,
+                  size: 28,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    ui('noScansYet'),
+                    style: const TextStyle(color: AppTheme.textSecondary),
+                  ),
+                ),
+                TextButton(
+                  onPressed: onGoToApps,
+                  child: Text(ui('checkAnApp')),
+                ),
+              ],
+            ),
+          );
+        }
+        return Column(
+          children:
+              shown.map((record) {
+                final app = apps
+                    .where((a) => a.packageName == record.packageName)
+                    .firstOrNull;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: AppIconImage(
+                    packageName: record.packageName,
+                    appName: record.appName,
+                    size: 42,
+                    iconBase64: app?.iconBase64,
+                  ),
+                  title: Text(
+                    record.appName,
+                    style: const TextStyle(color: AppTheme.textPrimary),
+                  ),
+                  subtitle: Text(
+                    '${record.level.label} exposure',
+                    style: const TextStyle(color: AppTheme.textSecondary),
+                  ),
+                  trailing: Text(
+                    '${record.score}',
+                    style: TextStyle(
+                      color: AppTheme.colorForLevel(record.level.label),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                    ),
+                  ),
+                  onTap: app == null ? null : () => onAppTapped(app),
+                );
+              }).toList(),
+        );
+      },
+    );
+  }
+}
+
+class _ValueCards extends StatelessWidget {
+  const _ValueCards();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Column(
+      children: <Widget>[
+        ValueCard(
+          icon: Icons.visibility_outlined,
+          title: 'See the Risk',
+          line: 'A real exposure score for every app you check — from its actual permissions and its real policy.',
+        ),
+        SizedBox(height: 10),
+        ValueCard(
+          icon: Icons.hearing_outlined,
+          title: 'Hear the Truth',
+          line: 'Lens reads the result aloud in English or Urdu, plainly — including what is still unknown.',
+        ),
+        SizedBox(height: 10),
+        ValueCard(
+          icon: Icons.shield_outlined,
+          title: 'Stay in Control',
+          line: 'Nothing is scanned or sent without your permission. You decide; PrivacyLens explains.',
+        ),
+      ],
     );
   }
 }
